@@ -1,0 +1,239 @@
+"""Règles de vérification des titres et interprètes (charte d'écriture de Graffiti Radio).
+
+Chaque règle repère un problème et propose une correction. Rien n'est modifié ici :
+les propositions sont affichées, et c'est une personne qui décide.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+PERFORMER = "Interprète"
+TITLE = "Titre"
+
+
+@dataclass
+class Issue:
+    media_id: int
+    problem: str
+    current: dict  # {"Performer": ..., "Title": ...}
+    proposal: dict  # seulement les champs à changer
+    note: str = ""
+    categories: list = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- outils
+
+SMALL_WORDS = {
+    "de", "du", "des", "la", "le", "les", "et", "à", "a", "au", "aux", "en", "un", "une", "d", "l",
+    "of", "the", "and", "in", "on", "to", "for", "at", "by", "or", "feat.",
+}
+
+VERSION_WORDS = re.compile(
+    r"\b(edit|mix|remix|rmx|version|live|remaster(ed)?|extended|radio|original|acoustic|"
+    r"instrumental|dub|club|intro|outro|reprise|cover|session|demo|single|album|clean|explicit)\b",
+    re.IGNORECASE,
+)
+
+FEAT_RE = re.compile(r"\s*[\(\[]?\s*\b(feat\.?|ft\.?|featuring)\s+([^\)\]]+?)\s*[\)\]]?\s*$", re.IGNORECASE)
+FEAT_WORD_RE = re.compile(r"\b(feat\.?|ft\.?|featuring)(?=\s)", re.IGNORECASE)
+
+# Contractions françaises sans apostrophe, fréquentes dans les fiches
+CONTRACTIONS = {
+    "jai": "j'ai", "cest": "c'est", "jsuis": "j'suis", "jme": "j'me", "jte": "j'te",
+    "taime": "t'aime", "jtaime": "j't'aime", "quil": "qu'il", "quelle": None,  # ambigu : ignoré
+    "lamour": "l'amour", "jveux": "j'veux", "jpeux": "j'peux", "jsais": "j'sais", "taimes": "t'aimes",
+    "naime": "n'aime", "dun": "d'un", "dune": "d'une", "lautre": "l'autre", "lhomme": "l'homme",
+}
+
+
+def strip_accents(s: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
+def norm_key(s: str) -> str:
+    """Clé de comparaison : sans casse, sans accents, sans ponctuation."""
+    s = strip_accents(s or "").lower()
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(s.split())
+
+
+def letters(s: str) -> str:
+    return "".join(c for c in s if c.isalpha())
+
+
+def is_all_caps(s: str) -> bool:
+    l = letters(s)
+    if len(l) < 4:
+        return False  # sigles courts (IAM, TTC, ZS) : probablement voulus
+    return l == l.upper() and l != l.lower()
+
+
+def cap_word(w: str) -> str:
+    """Majuscule initiale d'un mot, en gérant les apostrophes et traits d'union."""
+    parts = re.split(r"(['’\-])", w.lower())
+    out = []
+    for i, p in enumerate(parts):
+        if p and p[0].isalpha() and not (i > 0 and parts[i - 1] in "'’" and len(p) <= 2):
+            p = p[0].upper() + p[1:]
+        out.append(p)
+    return "".join(out)
+
+
+def name_case(s: str) -> str:
+    """IGGY POP & NICK CAVE -> Iggy Pop & Nick Cave (pour les interprètes)."""
+    words = s.split(" ")
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if lw in ("feat.", "feat", "ft.", "ft"):
+            out.append("feat.")
+        elif i > 0 and lw in ("&", "et", "and", "de", "du", "des", "la", "le", "les", "of", "the", "van", "von", "da", "di"):
+            out.append(lw)
+        else:
+            out.append(cap_word(w))
+    return " ".join(out)
+
+
+def sentence_case(s: str) -> str:
+    """PHILOSOPHY RAW -> Philosophy raw (pour les titres : majuscule au premier mot)."""
+    low = s.lower()
+    for i, c in enumerate(low):
+        if c.isalpha():
+            return low[:i] + c.upper() + low[i + 1:]
+    return low
+
+
+def fix_mojibake(s: str) -> str | None:
+    if not re.search(r"Ã.|â€|Â", s):
+        return None
+    try:
+        fixed = s.encode("cp1252").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        try:
+            fixed = s.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return None
+    return fixed if fixed != s else None
+
+
+# ---------------------------------------------------------------- analyse
+
+def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None) -> list[Issue]:
+    """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires."""
+    exceptions = exceptions or set()
+    p0 = performer or ""
+    t0 = title or ""
+    cur = {"Performer": p0, "Title": t0}
+    issues: list[Issue] = []
+
+    def add(problem, proposal, note=""):
+        proposal = {k: v for k, v in proposal.items() if v is not None and v != cur[k]}
+        if proposal or note:
+            issues.append(Issue(media_id, problem, dict(cur), proposal, note))
+
+    if not p0.strip() or not t0.strip():
+        add("Champ vide", {}, "Interprète ou titre vide")
+        return issues
+
+    # Encodage cassé
+    fp, ft = fix_mojibake(p0), fix_mojibake(t0)
+    if fp or ft:
+        add("Encodage", {"Performer": fp, "Title": ft})
+
+    # Espaces et tirets bas
+    def clean_spaces(s):
+        return re.sub(r"\s{2,}", " ", s.replace("_", " ")).strip()
+    if clean_spaces(p0) != p0 or clean_spaces(t0) != t0:
+        prob = "Tiret bas" if "_" in p0 + t0 else "Espaces en trop"
+        add(prob, {"Performer": clean_spaces(p0), "Title": clean_spaces(t0)})
+
+    p, t = clean_spaces(p0), clean_spaces(t0)
+
+    # Apostrophe typographique -> droite
+    if "’" in p or "’" in t:
+        add("Apostrophe courbe", {"Performer": p.replace("’", "'"), "Title": t.replace("’", "'")})
+
+    # feat. dans le titre -> dans l'interprète
+    m = FEAT_RE.search(t)
+    if m:
+        guest = m.group(2).strip()
+        new_t = t[: m.start()].strip(" -")
+        new_p = p if norm_key(guest) in norm_key(p) else f"{p} feat. {guest}"
+        add("feat. dans le titre", {"Title": new_t, "Performer": new_p})
+    # ft. / featuring / Feat -> feat.
+    elif FEAT_WORD_RE.search(p) and not re.search(r"(?<!\w)feat\.(?=\s)", p):
+        add("Écriture de feat.", {"Performer": FEAT_WORD_RE.sub("feat.", p)})
+
+    # " - " ou "/" (coupent l'affichage dans l'appli et sur les lecteurs)
+    if " - " in t:
+        head, _, tail = t.partition(" - ")
+        if VERSION_WORDS.search(tail):
+            add("Version avec \" - \"", {"Title": f"{head} ({tail})"})
+        else:
+            add("\" - \" dans le titre", {"Title": f"{head} : {tail}"}, "Vérifier : \" - \" coupe l'affichage")
+    if " - " in p:
+        add("\" - \" dans l'interprète", {"Performer": p.replace(" - ", ", ")})
+    if "/" in t:
+        add("\"/\" dans le titre", {"Title": re.sub(r"\s*/\s*", ", ", t)}, "Vérifier la proposition")
+    if "/" in p and p not in exceptions:
+        add("\"/\" dans l'interprète", {"Performer": re.sub(r"\s*/\s*", ", ", p)}, "Vérifier : peut faire partie du nom (AC/DC)")
+
+    # Tout en majuscules
+    if is_all_caps(p) and p not in exceptions:
+        add("Interprète en majuscules", {"Performer": name_case(p)})
+    if is_all_caps(t) and t not in exceptions:
+        add("Titre en majuscules", {"Title": sentence_case(t)})
+
+    # Titre qui commence par une minuscule
+    first = next((c for c in t if c.isalpha()), "")
+    if first and first.islower() and not is_all_caps(t) and t not in exceptions:
+        i = t.index(first)
+        add("Minuscule au début du titre", {"Title": t[:i] + first.upper() + t[i + 1:]})
+
+    # Contractions sans apostrophe (Jai -> J'ai)
+    def fix_contr(s):
+        def rep(mo):
+            w = mo.group(0)
+            r = CONTRACTIONS.get(w.lower())
+            if not r:
+                return w
+            return r[0].upper() + r[1:] if w[0].isupper() else r
+        return re.sub(r"\b[\wÀ-ÿ]+\b", rep, s)
+    if fix_contr(t) != t:
+        add("Apostrophe manquante", {"Title": fix_contr(t)})
+
+    return issues
+
+
+def find_duplicates(rows: list[tuple[int, str, str]]) -> list[Issue]:
+    """Doublons probables : même interprète et même titre, écrits différemment.
+
+    rows : (IMedia, Performer, Title). Propose la graphie la plus fréquente, sinon la plus récente.
+    """
+    groups: dict[str, list[tuple[int, str, str]]] = {}
+    for mid, p, t in rows:
+        key = norm_key(p) + "|" + norm_key(t)
+        if key.strip("|"):
+            groups.setdefault(key, []).append((mid, p or "", t or ""))
+    issues = []
+    for items in groups.values():
+        spellings = {(p, t) for _, p, t in items}
+        if len(items) < 2:
+            continue
+        ids = ", ".join(str(i) for i, _, _ in items)
+        if len(spellings) > 1:
+            counts: dict[tuple[str, str], int] = {}
+            for _, p, t in items:
+                counts[(p, t)] = counts.get((p, t), 0) + 1
+            best = max(counts, key=lambda k: (counts[k], max(i for i, p, t in items if (p, t) == k)))
+            for mid, p, t in items:
+                if (p, t) != best:
+                    issues.append(Issue(mid, "Doublon : graphie différente", {"Performer": p, "Title": t},
+                                        {k: v for k, v in (("Performer", best[0]), ("Title", best[1])) if v != {"Performer": p, "Title": t}[k]},
+                                        f"Fiches {ids}"))
+        else:
+            for mid, p, t in items:
+                issues.append(Issue(mid, "Doublon : même fiche", {"Performer": p, "Title": t}, {}, f"Fiches {ids}"))
+    return issues

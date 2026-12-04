@@ -1,0 +1,61 @@
+"""Réglages de l'outil (sélections de catégories, graphies volontaires), dans %APPDATA%\\GraffitiBibliotheque."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+
+def folder() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    p = Path(base) / "GraffitiBibliotheque"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _load(name: str, default):
+    f = folder() / name
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _save(name: str, data):
+    (folder() / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def selections() -> dict[str, list[str]]:
+    """Nom de la sélection -> noms des catégories."""
+    return _load("selections.json", {})
+
+
+def save_selection(name: str, categories: list[str]):
+    s = selections()
+    s[name] = categories
+    _save("selections.json", s)
+
+
+def delete_selection(name: str):
+    s = selections()
+    s.pop(name, None)
+    _save("selections.json", s)
+
+
+def exceptions() -> set[str]:
+    """Graphies déclarées volontaires (ex. IAM, mUSIQUE pOST bOURGEOISE)."""
+    return set(_load("graphies-volontaires.json", []))
+
+
+def add_exception(value: str):
+    e = exceptions()
+    e.add(value)
+    _save("graphies-volontaires.json", sorted(e))
+
+
+def settings() -> dict:
+    return _load("reglages.json", {"server": r".\SQLEXPRESS"})
+
+
+def save_settings(d: dict):
+    _save("reglages.json", d)

@@ -76,3 +76,12 @@ def mark_undone(index: int, when: str):
     h = history()
     h[index]["annule_le"] = when
     _save("historique.json", h)
+
+
+def todo() -> dict[str, dict]:
+    """Lignes cochées "À appliquer" : clé "fiche|problème" -> actuel, proposition, modifiée."""
+    return _load("a-appliquer.json", {})
+
+
+def save_todo(d: dict):
+    _save("a-appliquer.json", d)

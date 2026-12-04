@@ -12,8 +12,9 @@ from . import musicbrainz, rules, stats, store
 from .db import SERVERS, ChangedMeanwhile, WinMediaDB
 
 APP_TITLE = "Graffiti Bibliothèque"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 ON, OFF = "☑", "☐"
+TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
 
 
@@ -43,6 +44,7 @@ class App(tk.Tk):
         self.checked: set[int] = set()
         self.issues: list[rules.Issue] = []
         self.hidden: set[int] = set()
+        self.todo: set[int] = set()  # lignes cochées "À appliquer"
         self.stat_rows = []
         self.stat_total = None
         self._build()
@@ -160,13 +162,15 @@ class App(tk.Tk):
         self.caps_ok = tk.BooleanVar(value=store.settings().get("caps_convention", True))
         ttk.Checkbutton(bar, text="Interprètes en majuscules : convention de la radio (ne pas signaler)",
                         variable=self.caps_ok, command=self.toggle_caps).pack(side="right")
-        cols = ("fiche", "cat", "prob", "actuel", "prop", "note")
+        cols = ("chk", "fiche", "cat", "prob", "actuel", "prop", "note")
         self.issue_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
-        for c, h, w in (("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 190),
+        self.issue_tree.tag_configure("todo", background="#dff3e3")
+        for c, h, w in (("chk", "✓", 34), ("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 190),
                         ("actuel", "Actuel (interprète / titre)", 300), ("prop", "Proposition", 300),
                         ("note", "Remarque", 170)):
             self.issue_tree.heading(c, text=h)
-            self.issue_tree.column(c, width=w, minwidth=50)
+            self.issue_tree.column(c, width=w, minwidth=30 if c == "chk" else 50, anchor="center" if c == "chk" else "w",
+                                   stretch=c != "chk")
         sb = ttk.Scrollbar(f, orient="vertical", command=self.issue_tree.yview)
         self.issue_tree.configure(yscrollcommand=sb.set)
         # les boutons sont placés en premier : c'est le tableau qui rétrécit, pas eux
@@ -174,7 +178,8 @@ class App(tk.Tk):
         side.pack(side="right", fill="y")
         sb.pack(side="right", fill="y", pady=6)
         self.issue_tree.pack(side="left", fill="both", expand=True, pady=6)
-        self.issue_tree.bind("<Double-1>", lambda e: self.edit_proposal())
+        self.issue_tree.bind("<Double-1>", self._double_click)
+        self.issue_tree.bind("<Button-1>", self._click_check)
         for text, cmd in (("Modifier la proposition", self.edit_proposal),
                           ("Chercher sur MusicBrainz", self.musicbrainz),
                           ("Graphie volontaire", self.mark_intended),
@@ -182,7 +187,7 @@ class App(tk.Tk):
                           ("Exporter en tableur", self.export_issues)):
             ttk.Button(side, text=text, command=cmd).pack(fill="x", pady=3)
         ttk.Separator(side).pack(fill="x", pady=10)
-        self.apply_btn = ttk.Button(side, text="Appliquer dans WinMedia", command=self.apply_changes, state="disabled")
+        self.apply_btn = ttk.Button(side, text="Appliquer les lignes cochées", command=self.apply_changes, state="disabled")
         self.apply_btn.pack(fill="x", pady=3)
         ttk.Button(side, text="Historique / Annuler", command=self.show_history).pack(fill="x", pady=3)
         self.write_note = ttk.Label(side, text="Écriture possible seulement\nsur PC onair, base WinMedia.",
@@ -415,6 +420,7 @@ class App(tk.Tk):
             issues = [i for i in issues if i.problem != "Interprète en majuscules"]
         self.issues = issues
         self.hidden = set()
+        self.restore_todo()
         with_issues = {i.media_id for i in issues}
         cat_names = {c.id: c.name for c in self.categories}
         self.stat_rows, self.stat_total = stats.compute(entries, cat_names, first, last, with_issues)
@@ -426,8 +432,8 @@ class App(tk.Tk):
         t.insert("", "end", text=tot.name, values=(tot.titles, tot.recent, tot.old, tot.never, tot.to_check))
         for k, lbl in self.cards.items():
             lbl.config(text=f"{getattr(tot, k):,}".replace(",", " "))
-        probs = sorted({i.problem for i in issues})
-        self.problem["values"] = [f"Tous ({len(issues)})"] + [f"{p} ({sum(1 for i in issues if i.problem == p)})" for p in probs]
+        self.problem.set("")
+        self.update_problem_menu()
         self.problem.current(0)
         self.fill_issues()
         self.status.config(text=f"Analyse terminée : {tot.titles} titres, {len(with_issues)} fiches à vérifier",
@@ -440,6 +446,92 @@ class App(tk.Tk):
         v = self.problem.get()
         return None if not v or v.startswith("Tous") else v.rsplit(" (", 1)[0]
 
+    def update_problem_menu(self):
+        """Menu Problème : Tous, À appliquer, puis chaque type de problème (avec les nombres)."""
+        cur = self.current_problem()
+        shown = [i for n, i in enumerate(self.issues) if n not in self.hidden]
+        probs = sorted({i.problem for i in shown})
+        todo = len(self.todo - self.hidden)
+        values = [f"Tous ({len(shown)})", f"{TODO_LABEL} ({todo})"] + \
+                 [f"{p} ({sum(1 for i in shown if i.problem == p)})" for p in probs]
+        self.problem["values"] = values
+        match = [v for v in values if cur and v.rsplit(" (", 1)[0] == cur]
+        self.problem.set(match[0] if match else values[0])
+        self.apply_btn.config(text="Appliquer les lignes cochées" if not todo else
+                              "Appliquer la ligne cochée" if todo == 1 else f"Appliquer les {todo} lignes cochées")
+
+    # ---- lignes cochées "À appliquer" (gardées dans %APPDATA% entre deux sessions)
+
+    @staticmethod
+    def _todo_key(i) -> str:
+        return f"{i.media_id}|{i.problem}"
+
+    def restore_todo(self):
+        """Après une analyse : recoche les lignes gardées, si la fiche n'a pas changé dans WinMedia."""
+        self.todo = set()
+        saved = store.todo()
+        for n, i in enumerate(self.issues):
+            e = saved.get(self._todo_key(i))
+            if not e:
+                continue
+            if e["actuel"] == {"Performer": i.current["Performer"], "Title": i.current["Title"]}:
+                i.proposal = {k: v for k, v in e["proposition"].items() if v != i.current[k]}
+                if e.get("modifiee"):
+                    i.note = "Modifiée par toi"
+                    i.edited = True
+                self.todo.add(n)
+            else:
+                i.note = "Fiche changée dans WinMedia : coche retirée"
+        # les lignes gardées dont la fiche a changé sont retirées
+        current = {self._todo_key(i): i for i in self.issues}
+        for k in list(saved):
+            i = current.get(k)
+            if i is not None and saved[k]["actuel"] != {"Performer": i.current["Performer"], "Title": i.current["Title"]}:
+                del saved[k]
+        store.save_todo(saved)
+
+    def save_todo(self):
+        saved = store.todo()
+        for n, i in enumerate(self.issues):
+            k = self._todo_key(i)
+            if n in self.todo and n not in self.hidden and i.proposal:
+                saved[k] = {"fiche": i.media_id, "probleme": i.problem,
+                            "actuel": {"Performer": i.current["Performer"], "Title": i.current["Title"]},
+                            "proposition": {**i.current, **i.proposal}, "modifiee": getattr(i, "edited", False)}
+            else:
+                saved.pop(k, None)
+        store.save_todo(saved)
+
+    def set_todo(self, rows, checked: bool):
+        for n in rows:
+            if checked and self.issues[n].proposal:
+                self.todo.add(n)
+            else:
+                self.todo.discard(n)
+        self.save_todo()
+        self.update_problem_menu()
+        self.fill_issues()
+
+    def _click_check(self, event):
+        t = self.issue_tree
+        if t.identify_region(event.x, event.y) != "cell" or t.identify_column(event.x) != "#1":
+            return None
+        row = t.identify_row(event.y)
+        if not row:
+            return None
+        n = int(row)
+        if not self.issues[n].proposal:
+            messagebox.showinfo(APP_TITLE, "Cette ligne n'a pas de proposition : utilisez d'abord \"Modifier la proposition\".")
+            return "break"
+        self.set_todo([n], n not in self.todo)
+        return "break"
+
+    def _double_click(self, event):
+        if self.issue_tree.identify_column(event.x) == "#1":
+            return "break"
+        self.edit_proposal()
+        return None
+
     def visible_issues(self):
         p = self.current_problem()
         q = fold(self.issue_search.get().strip())
@@ -447,7 +539,8 @@ class App(tk.Tk):
         def match(i):
             return not q or q in fold(f"{i.media_id} {i.current['Performer']} {i.current['Title']} {' '.join(i.categories)}")
         return [(n, i) for n, i in enumerate(self.issues)
-                if n not in self.hidden and (p is None or i.problem == p) and match(i)]
+                if n not in self.hidden and match(i)
+                and (p is None or (n in self.todo if p == TODO_LABEL else i.problem == p))]
 
     def fill_issues(self):
         t = self.issue_tree
@@ -455,8 +548,10 @@ class App(tk.Tk):
         rows = self.visible_issues()
         for n, i in rows:
             prop = {**i.current, **i.proposal}
-            t.insert("", "end", iid=str(n), values=(i.media_id, ", ".join(i.categories), i.problem,
-                                                     fmt_pair(i.current), fmt_pair(prop) if i.proposal else "", i.note))
+            on = n in self.todo
+            t.insert("", "end", iid=str(n), tags=("todo",) if on else (),
+                     values=(ON if on else OFF, i.media_id, ", ".join(i.categories), i.problem,
+                             fmt_pair(i.current), fmt_pair(prop) if i.proposal else "", i.note))
         total = len(self.issues) - len(self.hidden)
         self.issue_count.config(text=f"{len(rows)} remarques" if len(rows) == total else f"{len(rows)} remarques sur {total}")
 
@@ -484,11 +579,19 @@ class App(tk.Tk):
         def ok():
             i.proposal = {k: v.get().strip() for k, v in entries.items() if v.get().strip() != i.current[k]}
             win.destroy()
-            self.fill_issues()
+            n = sel[0]
+            if i.proposal:  # une proposition enregistrée est cochée "À appliquer"
+                i.note = "Modifiée par toi"
+                i.edited = True
+                self.set_todo([n], True)
+            else:
+                self.set_todo([n], False)
         ttk.Button(win, text="Enregistrer la proposition", command=ok).grid(row=5, column=1, sticky="e", padx=10, pady=10)
 
     def ignore(self):
         self.hidden.update(self.selected())
+        self.save_todo()
+        self.update_problem_menu()
         self.fill_issues()
 
     def mark_intended(self):
@@ -509,6 +612,8 @@ class App(tk.Tk):
             store.add_exception(v)
         self.hidden.update(n for n, i in enumerate(self.issues)
                            if i.current["Performer"] in values or i.current["Title"] in values)
+        self.save_todo()
+        self.update_problem_menu()
         self.fill_issues()
 
     def musicbrainz(self):
@@ -552,7 +657,7 @@ class App(tk.Tk):
             return
         # une fiche peut avoir plusieurs remarques : on fusionne les propositions sélectionnées
         changes: dict[int, dict] = {}
-        for n in self.selected():
+        for n in sorted(self.todo - self.hidden):
             i = self.issues[n]
             if not i.proposal:
                 continue
@@ -565,7 +670,8 @@ class App(tk.Tk):
             if not c["new"]:
                 del changes[mid]
         if not changes:
-            messagebox.showinfo(APP_TITLE, "Sélectionnez une ou plusieurs lignes qui ont une proposition.")
+            messagebox.showinfo(APP_TITLE, "Aucune ligne cochée. Cochez la colonne ✓ des lignes à appliquer "
+                                           "(une proposition modifiée est cochée automatiquement).")
             return
         if not self.confirm_changes(changes):
             return
@@ -585,7 +691,10 @@ class App(tk.Tk):
             for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
                 if i.media_id == mid:
                     self.hidden.add(n)
+                    self.todo.discard(n)
             done += 1
+        self.save_todo()
+        self.update_problem_menu()
         self.fill_issues()
         msg = f"{done} fiche(s) modifiée(s) dans WinMedia."
         if refused:

@@ -120,5 +120,15 @@ class WinMediaDB:
             f"(SELECT Media FROM Belong WHERE Category IN ({marks}) AND {CURRENT}) GROUP BY h.Media", *category_ids).fetchall()
         return {r[0]: r[1] for r in rows}
 
+    def plays(self, category_ids: list[int]) -> dict[int, int]:
+        """Nombre de diffusions de chaque fiche (absente : jamais diffusée)."""
+        if not category_ids:
+            return {}
+        marks = ",".join("?" * len(category_ids))
+        rows = self.conn.cursor().execute(
+            f"SELECT h.Media, COUNT(*) FROM History h WHERE h.Media IN "
+            f"(SELECT Media FROM Belong WHERE Category IN ({marks}) AND {CURRENT}) GROUP BY h.Media", *category_ids).fetchall()
+        return {r[0]: r[1] for r in rows}
+
     def close(self):
         self.conn.close()

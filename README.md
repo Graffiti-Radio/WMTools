@@ -6,6 +6,8 @@ Version 1 : **lecture seule**. Rien n'est modifié dans WinMedia.
 
 - Choix d'une ou plusieurs catégories, sélections enregistrées (une par animateur·rice par exemple).
 - Statistiques : titres par catégorie, ajoutés depuis moins de 6 mois, il y a plus de 3 ans, jamais diffusés, fiches à vérifier.
+- Recherche dans les catégories et dans les corrections ; bouton "Toute la bibliothèque" (toutes les catégories musicales).
+- Onglet Bibliothèque : toutes les fiches analysées (interprète, titre, catégories, date d'ajout, dernière diffusion, nombre de diffusions), recherche, tri, export.
 - Corrections proposées selon la charte d'écriture (majuscules, " - ", "/", feat., tirets bas, encodage, apostrophes, doublons), graphie officielle via MusicBrainz, export en tableur.
 
 ## Utilisation

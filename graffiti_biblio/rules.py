@@ -36,8 +36,8 @@ VERSION_WORDS = re.compile(
     re.IGNORECASE,
 )
 
+# "feat. X", "ft X", "featuring X", "(feat X)" jusqu'à la fin du champ
 FEAT_RE = re.compile(r"\s*[\(\[]?\s*\b(feat\.?|ft\.?|featuring)\s+([^\)\]]+?)\s*[\)\]]?\s*$", re.IGNORECASE)
-FEAT_WORD_RE = re.compile(r"\b(feat\.?|ft\.?|featuring)(?=\s)", re.IGNORECASE)
 
 # Contractions françaises sans apostrophe, fréquentes dans les fiches
 CONTRACTIONS = {
@@ -89,7 +89,7 @@ def name_case(s: str) -> str:
         lw = w.lower()
         if lw in ("feat.", "feat", "ft.", "ft"):
             out.append("feat.")
-        elif i > 0 and lw in ("&", "et", "and", "de", "du", "des", "la", "le", "les", "of", "the", "van", "von", "da", "di"):
+        elif i > 0 and lw in ("&", "et", "and"):
             out.append(lw)
         else:
             out.append(cap_word(w))
@@ -155,16 +155,22 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if "’" in p or "’" in t:
         add("Apostrophe courbe", {"Performer": p.replace("’", "'"), "Title": t.replace("’", "'")})
 
-    # feat. dans le titre -> dans l'interprète
-    m = FEAT_RE.search(t)
-    if m:
-        guest = m.group(2).strip()
-        new_t = t[: m.start()].strip(" -")
-        new_p = p if norm_key(guest) in norm_key(p) else f"{p} feat. {guest}"
-        add("feat. dans le titre", {"Title": new_t, "Performer": new_p})
-    # ft. / featuring / Feat -> feat.
-    elif FEAT_WORD_RE.search(p) and not re.search(r"(?<!\w)feat\.(?=\s)", p):
-        add("Écriture de feat.", {"Performer": FEAT_WORD_RE.sub("feat.", p)})
+    # Invité·e·s : l'interprète ne contient que l'artiste principal (règle de séparation des artistes
+    # de WinMedia), les invité·e·s vont dans le titre, entre parenthèses : "Titre (feat. X)".
+    mp = FEAT_RE.search(p)
+    mt = FEAT_RE.search(t)
+    if mp:
+        guest = mp.group(2).strip()
+        main = p[: mp.start()].strip(" -,")
+        if is_all_caps(guest) and not is_all_caps(t):
+            guest = name_case(guest)
+        base_t = t[: mt.start()].strip(" -") if mt else t
+        guests = [guest] + ([mt.group(2).strip()] if mt and norm_key(mt.group(2)) != norm_key(guest) else [])
+        add("feat. dans l'interprète", {"Performer": main, "Title": f"{base_t} (feat. {' et '.join(guests)})"})
+    elif mt:
+        want = f"{t[: mt.start()].strip(' -')} (feat. {mt.group(2).strip()})"
+        if want != t:
+            add("Écriture de feat.", {"Title": want})
 
     # " - " ou "/" (coupent l'affichage dans l'appli et sur les lecteurs)
     if " - " in t:

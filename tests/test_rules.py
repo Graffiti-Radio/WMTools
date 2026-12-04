@@ -22,9 +22,11 @@ def test_apostrophe_and_lower():
 
 def test_version_and_feat():
     assert probs("Iggy Pop", "Nobody's City - Radio Edit")['Version avec " - "'] == {"Title": "Nobody's City (Radio Edit)"}
-    r = probs("Gremlins", "Le marché (feat. ASM)")["feat. dans le titre"]
-    assert r == {"Title": "Le marché", "Performer": "Gremlins feat. ASM"}
-    assert probs("Gremlins ft. ASM", "Truc")["Écriture de feat."] == {"Performer": "Gremlins feat. ASM"}
+    assert probs("AKHENATON FEAT LA FONKY FAMILY", "Bad boys de marseille")["feat. dans l'interprète"] == {
+        "Performer": "AKHENATON", "Title": "Bad boys de marseille (feat. La Fonky Family)"}
+    assert probs("ACID ARAB", "Ejma feat. Cem Yildiz")["Écriture de feat."] == {"Title": "Ejma (feat. Cem Yildiz)"}
+    assert probs("ABRAXXAS", "Gadget life feat Djamal")["Écriture de feat."] == {"Title": "Gadget life (feat. Djamal)"}
+    assert "Écriture de feat." not in probs("Gremlins", "Le marché (feat. ASM)")
 
 def test_underscore_mojibake():
     assert probs("Marketplace", "Contact_sports")["Tiret bas"] == {"Title": "Contact sports"}
@@ -32,7 +34,7 @@ def test_underscore_mojibake():
 
 def test_clean_ok():
     assert probs("Cherokee Death Cats", "Shout it Out") == {}
-    assert probs("Iggy Pop & Nick Cave feat. Thurston Moore", "Nobody's City") == {}
+    assert probs("Iggy Pop & Nick Cave", "Nobody's City (feat. Thurston Moore)") == {}
 
 def test_duplicates():
     d = find_duplicates([(1, "Iggy Pop", "Nobody's City"), (2, "IGGY POP", "Nobody's city"), (3, "Iggy Pop", "Nobody's City")])
@@ -40,3 +42,4 @@ def test_duplicates():
 
 def test_name_case():
     assert name_case("MC SALO") == "Mc Salo"
+    assert name_case("AKHENATON & LA FONKY FAMILY") == "Akhenaton & La Fonky Family"

@@ -11,7 +11,7 @@ from . import musicbrainz, rules, stats, store
 from .db import WinMediaDB
 
 APP_TITLE = "Graffiti Bibliothèque"
-VERSION = "1.0"
+VERSION = "1.0.2"
 ON, OFF = "☑", "☐"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
 
@@ -137,6 +137,9 @@ class App(tk.Tk):
         self.problem.bind("<<ComboboxSelected>>", lambda e: self.fill_issues())
         self.issue_count = ttk.Label(bar, text="")
         self.issue_count.pack(side="left", padx=8)
+        self.caps_ok = tk.BooleanVar(value=store.settings().get("caps_convention", True))
+        ttk.Checkbutton(bar, text="Interprètes en majuscules : convention de la radio (ne pas signaler)",
+                        variable=self.caps_ok, command=self.toggle_caps).pack(side="right")
         cols = ("fiche", "cat", "prob", "actuel", "prop", "note")
         self.issue_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
         for c, h, w in (("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 190),
@@ -183,7 +186,9 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP_TITLE, f"Connexion impossible :\n{e}")
             return
-        store.save_settings({"server": self.server.get().strip()})
+        st = store.settings()
+        st["server"] = self.server.get().strip()
+        store.save_settings(st)
         copy = "" if self.base.get() == "WinMedia" else " (copie de la nuit)"
         self.status.config(text=f"Connecté à {self.base.get()}{copy}", foreground="#1b6e3c")
         self.fill_categories()
@@ -297,8 +302,18 @@ class App(tk.Tk):
             i.categories = sorted(set(cats_of.get(i.media_id, [])))
         return issues
 
+    def toggle_caps(self):
+        st = store.settings()
+        st["caps_convention"] = self.caps_ok.get()
+        store.save_settings(st)
+        if getattr(self, "_last", None):
+            self.show_results(*self._last)
+
     def show_results(self, entries, first, last, issues):
         self.config(cursor="")
+        self._last = (entries, first, last, issues)
+        if self.caps_ok.get():
+            issues = [i for i in issues if i.problem != "Interprète en majuscules"]
         self.issues = issues
         self.hidden = set()
         with_issues = {i.media_id for i in issues}

@@ -11,6 +11,18 @@ except ImportError:  # tests hors Windows
 
 
 @dataclass
+# WinMedia ne supprime jamais une appartenance : quand une fiche quitte une catégorie,
+# la ligne reste dans Belong et Ending prend la date de sortie (2078-12-31 = sans fin).
+# Une fiche est dans une catégorie seulement si Ending est dans le futur.
+CURRENT = "Ending > GETDATE()"
+
+# Serveurs connus de Graffiti Radio
+SERVERS = {
+    "PC onair (base de diffusion, à jour)": "tcp:192.168.1.11,1433",
+    "PC coor (réplique de la nuit)": r".\SQLEXPRESS",
+}
+
+
 class Category:
     id: int
     name: str
@@ -74,7 +86,7 @@ class WinMediaDB:
         return [Category(r[0], r[1] or "", r[2] or "", r[3] if r[3] in ids and r[3] != r[0] else None) for r in rows]
 
     def category_counts(self) -> dict[int, int]:
-        rows = self.conn.cursor().execute("SELECT Category, COUNT(*) FROM Belong GROUP BY Category").fetchall()
+        rows = self.conn.cursor().execute(f"SELECT Category, COUNT(*) FROM Belong WHERE {CURRENT} GROUP BY Category").fetchall()
         return {r[0]: r[1] for r in rows}
 
     def entries(self, category_ids: list[int]) -> list[Entry]:
@@ -83,18 +95,19 @@ class WinMediaDB:
         marks = ",".join("?" * len(category_ids))
         rows = self.conn.cursor().execute(
             f"SELECT b.Media, b.Category, b.Beginning, m.Performer, m.Title "
-            f"FROM Belong b JOIN Media m ON m.IMedia = b.Media WHERE b.Category IN ({marks})",
+            f"FROM Belong b JOIN Media m ON m.IMedia = b.Media WHERE b.Category IN ({marks}) AND b.{CURRENT}",
             *category_ids).fetchall()
         return [Entry(r[0], r[1], r[2], r[3] or "", r[4] or "") for r in rows]
 
     def first_entry(self, category_ids: list[int]) -> dict[int, datetime]:
-        """Plus ancienne entrée connue de chaque fiche, toutes catégories confondues (date d'ajout estimée)."""
+        """Plus ancienne entrée connue de chaque fiche, toutes catégories confondues, anciennes comprises
+        (date d'ajout estimée). Seules les fiches actuellement dans les catégories choisies sont retenues."""
         if not category_ids:
             return {}
         marks = ",".join("?" * len(category_ids))
         rows = self.conn.cursor().execute(
             f"SELECT b2.Media, MIN(b2.Beginning) FROM Belong b2 WHERE b2.Media IN "
-            f"(SELECT Media FROM Belong WHERE Category IN ({marks})) GROUP BY b2.Media", *category_ids).fetchall()
+            f"(SELECT Media FROM Belong WHERE Category IN ({marks}) AND {CURRENT}) GROUP BY b2.Media", *category_ids).fetchall()
         return {r[0]: r[1] for r in rows}
 
     def broadcast(self, category_ids: list[int]) -> dict[int, datetime]:
@@ -104,7 +117,7 @@ class WinMediaDB:
         marks = ",".join("?" * len(category_ids))
         rows = self.conn.cursor().execute(
             f"SELECT h.Media, MAX(h.Hour) FROM History h WHERE h.Media IN "
-            f"(SELECT Media FROM Belong WHERE Category IN ({marks})) GROUP BY h.Media", *category_ids).fetchall()
+            f"(SELECT Media FROM Belong WHERE Category IN ({marks}) AND {CURRENT}) GROUP BY h.Media", *category_ids).fetchall()
         return {r[0]: r[1] for r in rows}
 
     def close(self):

@@ -10,7 +10,12 @@ Version 1 : **lecture seule**. Rien n'est modifié dans WinMedia.
 
 ## Utilisation
 
-Télécharger `GraffitiBibliotheque.exe` (page Releases) et le lancer sur le PC qui héberge SQL Server (`.\SQLEXPRESS`).
-La connexion utilise la session Windows. Pour tester sans risque, choisir une copie de la nuit (`WinMedia2612...`).
+Télécharger `GraffitiBibliotheque.exe` (page Releases) et le lancer sur un PC du réseau de la radio. La connexion utilise la session Windows.
+
+Serveurs proposés :
+- **PC onair** (`tcp:192.168.1.11,1433`) : la base de travail partagée par tous les postes WinMedia, à jour.
+- **PC coor** (`.\SQLEXPRESS`) : réplique recréée chaque nuit à 2h30, avec des copies datées (`WinMedia2612...`).
+
+Seules les appartenances en cours sont prises en compte : WinMedia garde les anciennes dans `Belong` avec une date de fin (`Ending`).
 
 Réglages enregistrés dans `%APPDATA%\GraffitiBibliotheque` (sélections, graphies volontaires).

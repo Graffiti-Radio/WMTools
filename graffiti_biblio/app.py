@@ -8,10 +8,10 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import musicbrainz, rules, stats, store
-from .db import WinMediaDB
+from .db import SERVERS, WinMediaDB
 
 APP_TITLE = "Graffiti Bibliothèque"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 ON, OFF = "☑", "☐"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
 
@@ -43,8 +43,11 @@ class App(tk.Tk):
         top = ttk.Frame(self, padding=8)
         top.pack(fill="x")
         ttk.Label(top, text="Serveur").pack(side="left")
-        self.server = tk.StringVar(value=store.settings().get("server", r".\SQLEXPRESS"))
-        ttk.Entry(top, textvariable=self.server, width=18).pack(side="left", padx=(4, 12))
+        # liste des serveurs connus ; on peut aussi taper une autre adresse
+        self.server = tk.StringVar(value=store.settings().get("server", next(iter(SERVERS))))
+        box = ttk.Combobox(top, textvariable=self.server, values=list(SERVERS), width=34)
+        box.pack(side="left", padx=(4, 12))
+        box.bind("<<ComboboxSelected>>", lambda _e: (self.base.set(""), self.load_databases()))
         ttk.Label(top, text="Base").pack(side="left")
         self.base = ttk.Combobox(top, width=26, state="readonly")
         self.base.pack(side="left", padx=(4, 8))
@@ -165,9 +168,13 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ connexion
 
+    def server_address(self) -> str:
+        value = self.server.get().strip()
+        return SERVERS.get(value, value)
+
     def load_databases(self):
         try:
-            names = WinMediaDB.list_databases(self.server.get().strip())
+            names = WinMediaDB.list_databases(self.server_address())
         except Exception as e:  # noqa: BLE001
             self.status.config(text=f"Serveur introuvable : {e}", foreground="#b00020")
             return
@@ -180,7 +187,7 @@ class App(tk.Tk):
         try:
             if self.db:
                 self.db.close()
-            self.db = WinMediaDB(self.server.get().strip(), self.base.get())
+            self.db = WinMediaDB(self.server_address(), self.base.get())
             self.categories = self.db.categories()
             self.counts = self.db.category_counts()
         except Exception as e:  # noqa: BLE001
@@ -189,7 +196,12 @@ class App(tk.Tk):
         st = store.settings()
         st["server"] = self.server.get().strip()
         store.save_settings(st)
-        copy = "" if self.base.get() == "WinMedia" else " (copie de la nuit)"
+        if self.base.get() != "WinMedia":
+            copy = " (copie datée)"
+        elif self.server_address() == r".\SQLEXPRESS":
+            copy = " (réplique de la nuit)"
+        else:
+            copy = " (base de diffusion)"
         self.status.config(text=f"Connecté à {self.base.get()}{copy}", foreground="#1b6e3c")
         self.fill_categories()
         self.fill_selections()

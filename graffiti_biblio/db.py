@@ -10,7 +10,6 @@ except ImportError:  # tests hors Windows
     pyodbc = None
 
 
-@dataclass
 # WinMedia ne supprime jamais une appartenance : quand une fiche quitte une catégorie,
 # la ligne reste dans Belong et Ending prend la date de sortie (2078-12-31 = sans fin).
 # Une fiche est dans une catégorie seulement si Ending est dans le futur.
@@ -23,6 +22,7 @@ SERVERS = {
 }
 
 
+@dataclass
 class Category:
     id: int
     name: str

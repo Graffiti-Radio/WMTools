@@ -1,4 +1,8 @@
-"""Lecture de la base SQL Server de WinMedia. Version 1 : LECTURE SEULE, aucune requête d'écriture."""
+"""Lecture de la base SQL Server de WinMedia.
+
+Les lectures passent par une connexion en lecture seule. La seule écriture possible est
+WinMediaDB.apply_change (version 2), sur la base de travail du PC onair uniquement.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -54,16 +58,28 @@ def pick_driver() -> str:
     raise RuntimeError("Aucun pilote ODBC SQL Server trouvé sur ce PC.")
 
 
+class ChangedMeanwhile(Exception):
+    """La fiche ne correspond plus à ce que l'outil a lu : on n'écrit rien."""
+
+
+def _sql_text(s: str) -> str:
+    """Texte au format du Journal de WinMedia : N'...' avec les apostrophes doublées."""
+    return "N'" + (s or "").replace("'", "''") + "'"
+
+
+def _connect(server: str, database: str, readonly: bool):
+    if pyodbc is None:
+        raise RuntimeError("Le module pyodbc n'est pas disponible.")
+    driver = pick_driver()
+    extra = ";TrustServerCertificate=yes" if driver.startswith("ODBC Driver 18") else ""
+    return pyodbc.connect(f"DRIVER={{{driver}}};SERVER={server};DATABASE={database};Trusted_Connection=yes{extra}",
+                          timeout=10, autocommit=readonly, readonly=readonly)
+
+
 class WinMediaDB:
     def __init__(self, server: str = r".\SQLEXPRESS", database: str = "WinMedia"):
-        if pyodbc is None:
-            raise RuntimeError("Le module pyodbc n'est pas disponible.")
-        driver = pick_driver()
-        extra = ";TrustServerCertificate=yes" if driver.startswith("ODBC Driver 18") else ""
-        self.conn = pyodbc.connect(
-            f"DRIVER={{{driver}}};SERVER={server};DATABASE={database};Trusted_Connection=yes{extra}",
-            timeout=10, autocommit=True, readonly=True,
-        )
+        self.conn = _connect(server, database, readonly=True)
+        self.server = server
         self.database = database
 
     @staticmethod
@@ -129,6 +145,54 @@ class WinMediaDB:
             f"SELECT h.Media, COUNT(*) FROM History h WHERE h.Media IN "
             f"(SELECT Media FROM Belong WHERE Category IN ({marks}) AND {CURRENT}) GROUP BY h.Media", *category_ids).fetchall()
         return {r[0]: r[1] for r in rows}
+
+    # ------------------------------------------------------------ écriture (version 2)
+
+    def can_write(self) -> bool:
+        """Écriture permise seulement sur la base de travail du PC onair (jamais sur une réplique ou une copie)."""
+        return self.server == SERVERS["PC onair (base de diffusion, à jour)"] and self.database == "WinMedia"
+
+    def apply_change(self, media_id: int, expected: dict, new: dict) -> dict:
+        """Change l'interprète et/ou le titre d'UNE fiche, comme le fait WinMedia :
+        UPDATE de Media (Modify en heure UTC) et une ligne dans Journal.
+
+        expected : {"Performer": ..., "Title": ...} lus par l'outil. Si la fiche a changé depuis
+        (comparaison exacte, majuscules comprises), rien n'est écrit et ChangedMeanwhile est levée.
+        Retourne la fiche telle qu'elle était juste avant (Performer, Title, Version).
+        """
+        if not self.can_write():
+            raise PermissionError("Écriture refusée : seulement sur PC onair, base WinMedia.")
+        conn = _connect(self.server, self.database, readonly=False)
+        try:
+            cur = conn.cursor()
+            row = cur.execute("SELECT Performer, Title, Version FROM Media WITH (UPDLOCK, HOLDLOCK) WHERE IMedia = ?",
+                              media_id).fetchone()
+            if row is None:
+                raise ChangedMeanwhile(f"La fiche {media_id} n'existe plus.")
+            before = {"Performer": row[0] or "", "Title": row[1] or "", "Version": row[2] or ""}
+            for k in ("Performer", "Title"):
+                if before[k] != expected[k]:
+                    raise ChangedMeanwhile(f"La fiche {media_id} a été modifiée entre-temps "
+                                           f"({k} : \"{before[k]}\" au lieu de \"{expected[k]}\").")
+            after = {"Performer": new.get("Performer", before["Performer"]),
+                     "Title": new.get("Title", before["Title"])}
+            cur.execute("UPDATE Media SET Performer = ?, Title = ?, Modify = GETUTCDATE() WHERE IMedia = ?",
+                        after["Performer"], after["Title"], media_id)
+            command = (f"update media set performer={_sql_text(after['Performer'])},title={_sql_text(after['Title'])},"
+                       f"version={_sql_text(before['Version'])} where imedia={int(media_id)}")
+            identity = cur.execute("SELECT COLUMNPROPERTY(OBJECT_ID('Journal'), 'IJournal', 'IsIdentity')").fetchone()[0]
+            if identity == 1:
+                cur.execute("INSERT INTO Journal (Command, Modify) VALUES (?, GETUTCDATE())", command)
+            else:
+                cur.execute("INSERT INTO Journal (IJournal, Command, Modify) "
+                            "SELECT ISNULL(MAX(IJournal), 0) + 1, ?, GETUTCDATE() FROM Journal WITH (TABLOCKX)", command)
+            conn.commit()
+            return before
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def close(self):
         self.conn.close()

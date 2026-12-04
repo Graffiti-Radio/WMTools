@@ -9,10 +9,10 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import musicbrainz, rules, stats, store
-from .db import SERVERS, WinMediaDB
+from .db import SERVERS, ChangedMeanwhile, WinMediaDB
 
 APP_TITLE = "Graffiti Bibliothèque"
-VERSION = "1.0.5"
+VERSION = "2.0.0"
 ON, OFF = "☑", "☐"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
 
@@ -66,7 +66,8 @@ class App(tk.Tk):
         ttk.Button(top, text="Se connecter", command=self.connect).pack(side="left", padx=8)
         self.status = ttk.Label(top, text="Non connecté", foreground="#666")
         self.status.pack(side="left", padx=12)
-        ttk.Label(top, text="Lecture seule : rien n'est modifié dans WinMedia", foreground="#1b6e3c").pack(side="right")
+        self.mode = ttk.Label(top, text="Lecture seule : rien n'est modifié dans WinMedia", foreground="#1b6e3c")
+        self.mode.pack(side="right")
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -180,8 +181,13 @@ class App(tk.Tk):
                           ("Ignorer", self.ignore),
                           ("Exporter en tableur", self.export_issues)):
             ttk.Button(side, text=text, command=cmd).pack(fill="x", pady=3)
-        ttk.Label(side, text="Version 1 : les corrections\nne sont pas encore écrites\ndans WinMedia. Exportez-les\npour les appliquer à la main.",
-                  foreground="#666", justify="left").pack(pady=(16, 0), anchor="w")
+        ttk.Separator(side).pack(fill="x", pady=10)
+        self.apply_btn = ttk.Button(side, text="Appliquer dans WinMedia", command=self.apply_changes, state="disabled")
+        self.apply_btn.pack(fill="x", pady=3)
+        ttk.Button(side, text="Historique / Annuler", command=self.show_history).pack(fill="x", pady=3)
+        self.write_note = ttk.Label(side, text="Écriture possible seulement\nsur PC onair, base WinMedia.",
+                                    foreground="#666", justify="left")
+        self.write_note.pack(pady=(12, 0), anchor="w")
 
     def _search_box(self, parent, refresh):
         """Champ "Rechercher" qui filtre au fil de la frappe."""
@@ -265,6 +271,12 @@ class App(tk.Tk):
         else:
             copy = " (base de diffusion)"
         self.status.config(text=f"Connecté à {self.base.get()}{copy}", foreground="#1b6e3c")
+        if self.db.can_write():
+            self.mode.config(text="Écriture possible : base de diffusion (PC onair)", foreground="#c05a00")
+            self.apply_btn.config(state="normal")
+        else:
+            self.mode.config(text="Lecture seule : rien n'est modifié dans WinMedia", foreground="#1b6e3c")
+            self.apply_btn.config(state="disabled")
         self.fill_categories()
         self.fill_selections()
 
@@ -531,6 +543,137 @@ class App(tk.Tk):
             self.after(0, lambda: (self.fill_issues(), self.status.config(
                 text=f"MusicBrainz : {found} graphie(s) officielle(s) trouvée(s) sur {len(sel)}", foreground="#1b6e3c")))
         threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ écriture (version 2)
+
+    def apply_changes(self):
+        if not self.db or not self.db.can_write():
+            messagebox.showinfo(APP_TITLE, "Connectez-vous à PC onair, base WinMedia, pour écrire.")
+            return
+        # une fiche peut avoir plusieurs remarques : on fusionne les propositions sélectionnées
+        changes: dict[int, dict] = {}
+        for n in self.selected():
+            i = self.issues[n]
+            if not i.proposal:
+                continue
+            c = changes.setdefault(i.media_id, {"current": dict(i.current), "new": {}, "rows": []})
+            c["new"].update(i.proposal)
+            c["rows"].append(n)
+        for mid in list(changes):
+            c = changes[mid]
+            c["new"] = {k: v for k, v in c["new"].items() if v != c["current"][k]}
+            if not c["new"]:
+                del changes[mid]
+        if not changes:
+            messagebox.showinfo(APP_TITLE, "Sélectionnez une ou plusieurs lignes qui ont une proposition.")
+            return
+        if not self.confirm_changes(changes):
+            return
+        done, refused = 0, []
+        for mid, c in changes.items():
+            try:
+                before = self.db.apply_change(mid, c["current"], c["new"])
+            except ChangedMeanwhile as e:
+                refused.append(str(e))
+                continue
+            except Exception as e:  # noqa: BLE001
+                refused.append(f"Fiche {mid} : {e}")
+                continue
+            after = {**{k: before[k] for k in ("Performer", "Title")}, **c["new"]}
+            store.add_history({"date": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "serveur": self.db.server,
+                               "fiche": mid, "avant": {k: before[k] for k in ("Performer", "Title")}, "apres": after})
+            for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
+                if i.media_id == mid:
+                    self.hidden.add(n)
+            done += 1
+        self.fill_issues()
+        msg = f"{done} fiche(s) modifiée(s) dans WinMedia."
+        if refused:
+            msg += "\n\nNon modifiées :\n" + "\n".join(refused)
+        msg += "\n\nRelancez l'analyse pour voir la liste à jour."
+        (messagebox.showwarning if refused else messagebox.showinfo)(APP_TITLE, msg)
+
+    def confirm_changes(self, changes) -> bool:
+        win = tk.Toplevel(self)
+        win.title("Appliquer dans WinMedia")
+        win.transient(self)
+        win.grab_set()
+        ttk.Label(win, text=f"Appliquer {len(changes)} correction(s) dans WinMedia (PC onair)",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(12, 6))
+        box = tk.Text(win, width=100, height=min(24, 4 + 3 * len(changes)), wrap="none")
+        accents = False
+        for mid, c in changes.items():
+            box.insert("end", f"Fiche {mid}\n")
+            for k, v in c["new"].items():
+                box.insert("end", f"   {FIELD_FR[k]} : {c['current'][k]}  →  {v}\n")
+                if any(ord(ch) > 127 and ch not in c["current"][k] for ch in v):
+                    accents = True
+        box.config(state="disabled")
+        box.pack(fill="both", expand=True, padx=12)
+        ttk.Label(win, text="Seules ces fiches sont modifiées (pas les doublons). L'historique permet d'annuler.",
+                  foreground="#666").pack(anchor="w", padx=12, pady=(6, 0))
+        if accents:
+            ttk.Label(win, text="Attention : des accents ou caractères spéciaux sont ajoutés. Ils peuvent mal "
+                                "s'afficher sur le RDS tant que l'encodage n'est pas réglé.",
+                      foreground="#c05a00", wraplength=700).pack(anchor="w", padx=12, pady=(4, 0))
+        answer = {"ok": False}
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=12, pady=12)
+        ttk.Button(bar, text=f"Appliquer les {len(changes)}",
+                   command=lambda: (answer.update(ok=True), win.destroy())).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=8)
+        self.wait_window(win)
+        return answer["ok"]
+
+    def show_history(self):
+        win = tk.Toplevel(self)
+        win.title("Historique des modifications")
+        win.transient(self)
+        cols = ("date", "fiche", "avant", "apres", "etat")
+        tree = ttk.Treeview(win, columns=cols, show="headings", height=18)
+        for c, h, w in (("date", "Date", 140), ("fiche", "Fiche", 70), ("avant", "Avant", 320),
+                        ("apres", "Après", 320), ("etat", "État", 150)):
+            tree.heading(c, text=h)
+            tree.column(c, width=w)
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        def fill():
+            tree.delete(*tree.get_children())
+            for n, e in reversed(list(enumerate(store.history()))):
+                etat = f"annulée le {e['annule_le']}" if e.get("annule_le") else "appliquée"
+                tree.insert("", "end", iid=str(n), values=(e["date"], e["fiche"], fmt_pair(e["avant"]),
+                                                            fmt_pair(e["apres"]), etat))
+
+        def undo():
+            sel = tree.selection()
+            if len(sel) != 1:
+                messagebox.showinfo(APP_TITLE, "Sélectionnez une modification.", parent=win)
+                return
+            n = int(sel[0])
+            e = store.history()[n]
+            if e.get("annule_le"):
+                messagebox.showinfo(APP_TITLE, "Cette modification est déjà annulée.", parent=win)
+                return
+            if not self.db or not self.db.can_write() or self.db.server != e["serveur"]:
+                messagebox.showinfo(APP_TITLE, "Connectez-vous à PC onair, base WinMedia, pour annuler.", parent=win)
+                return
+            if not messagebox.askyesno(APP_TITLE, f"Remettre la fiche {e['fiche']} comme avant ?\n\n"
+                                       f"{fmt_pair(e['apres'])}\n→ {fmt_pair(e['avant'])}", parent=win):
+                return
+            try:
+                self.db.apply_change(e["fiche"], e["apres"], e["avant"])
+            except Exception as ex:  # noqa: BLE001
+                messagebox.showerror(APP_TITLE, f"Annulation impossible :\n{ex}", parent=win)
+                return
+            store.mark_undone(n, datetime.now().strftime("%d/%m/%Y %H:%M:%S"))
+            fill()
+
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=10, pady=(0, 10))
+        ttk.Button(bar, text="Annuler la modification sélectionnée", command=undo).pack(side="right")
+        ttk.Label(bar, text="Annuler remet l'ancienne graphie, si la fiche n'a pas changé depuis.",
+                  foreground="#666").pack(side="left")
+        fill()
 
     # ------------------------------------------------------------ bibliothèque
 

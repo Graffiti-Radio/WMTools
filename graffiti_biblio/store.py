@@ -59,3 +59,20 @@ def settings() -> dict:
 
 def save_settings(d: dict):
     _save("reglages.json", d)
+
+
+def history() -> list[dict]:
+    """Modifications écrites dans WinMedia par l'outil (la plus récente à la fin)."""
+    return _load("historique.json", [])
+
+
+def add_history(entry: dict):
+    h = history()
+    h.append(entry)
+    _save("historique.json", h)
+
+
+def mark_undone(index: int, when: str):
+    h = history()
+    h[index]["annule_le"] = when
+    _save("historique.json", h)

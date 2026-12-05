@@ -23,15 +23,15 @@ jobs:
       - name: Vérifier que l'interface se charge
         run: python -c "import graffiti_biblio.app, graffiti_biblio.db; print('ok')"
       - name: Construire l'exe
-        run: pyinstaller --onefile --windowed --name GraffitiBibliotheque run.py
+        run: pyinstaller --onefile --windowed --name WMTools run.py
       - uses: actions/upload-artifact@v4
         with:
-          name: GraffitiBibliotheque
-          path: dist/GraffitiBibliotheque.exe
+          name: WMTools
+          path: dist/WMTools.exe
       - name: Publier dans les Releases
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(python -c "import re; print(re.search(r'VERSION = \"(.+?)\"', open('graffiti_biblio/app.py', encoding='utf-8').read()).group(1))")"
-          gh release create "$tag" dist/GraffitiBibliotheque.exe --title "Graffiti Bibliothèque $tag" --notes "Version 2 : corrections écrites dans WinMedia (PC onair, une fiche à la fois, historique et annulation), statistiques, bibliothèque, MusicBrainz, export."
+          gh release create "$tag" dist/WMTools.exe --title "WMTools $tag" --notes "WMTools (WinMedia Tools), anciennement Graffiti Bibliothèque : statistiques, bibliothèque, corrections écrites dans WinMedia (PC onair, une fiche à la fois, historique et annulation), MusicBrainz, export."

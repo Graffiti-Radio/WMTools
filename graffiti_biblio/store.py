@@ -1,14 +1,21 @@
-"""Réglages de l'outil (sélections de catégories, graphies volontaires), dans %APPDATA%\\GraffitiBibliotheque."""
+"""Réglages de WMTools (sélections, graphies volontaires, historique...), dans %APPDATA%\\WMTools.
+
+Les réglages de l'ancien nom (%APPDATA%\\GraffitiBibliotheque) sont recopiés au premier lancement."""
 from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 
 def folder() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home())
-    p = Path(base) / "GraffitiBibliotheque"
+    base = Path(os.environ.get("APPDATA") or str(Path.home()))
+    p = base / "WMTools"
+    if not p.exists():
+        old = base / "GraffitiBibliotheque"
+        if old.is_dir():  # reprise des réglages de Graffiti Bibliothèque
+            shutil.copytree(old, p)
     p.mkdir(parents=True, exist_ok=True)
     return p
 

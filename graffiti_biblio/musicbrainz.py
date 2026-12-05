@@ -13,7 +13,7 @@ import urllib.request
 
 from .rules import norm_key
 
-USER_AGENT = "GraffitiBibliotheque/1.0 ( direction@graffitiradio.fr )"
+USER_AGENT = "WMTools/2.2 ( direction@graffitiradio.fr )"
 _last = 0.0
 
 

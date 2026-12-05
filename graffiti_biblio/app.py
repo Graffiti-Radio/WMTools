@@ -1,4 +1,4 @@
-"""Graffiti Bibliothèque : analyse de la bibliothèque WinMedia (version 1, lecture seule)."""
+"""WMTools (WinMedia Tools, anciennement Graffiti Bibliothèque) : analyse et corrections de la bibliothèque WinMedia."""
 from __future__ import annotations
 
 import csv
@@ -11,17 +11,26 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from . import musicbrainz, rules, stats, store
 from .db import SERVERS, ChangedMeanwhile, WinMediaDB
 
-APP_TITLE = "Graffiti Bibliothèque"
-VERSION = "2.1.0"
+APP_TITLE = "WMTools"
+VERSION = "2.2.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
+STAT_KEYS = ("titles", "recent", "old", "never", "to_check")
+STAT_FR = {"titles": "Titres", "recent": "Ajoutés depuis moins de 6 mois", "old": "Ajoutés il y a plus de 3 ans",
+           "never": "Jamais diffusés", "to_check": "Fiches à vérifier"}
+HAND = "hand2"
 
 
 def fold(s: str) -> str:
     """Texte pour la recherche : sans casse ni accents."""
     s = unicodedata.normalize("NFKD", s or "")
     return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+
+def fmt_int(n: int) -> str:
+    """1899 -> "1 899" (espace des milliers)."""
+    return f"{n:,}".replace(",", " ")
 
 
 def fmt_date(d) -> str:
@@ -35,7 +44,7 @@ def fmt_pair(d: dict) -> str:
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(f"{APP_TITLE} {VERSION}")
+        self.title(f"{APP_TITLE} {VERSION} (WinMedia Tools)")
         self.geometry("1180x720")
         self.minsize(900, 560)
         self.db: WinMediaDB | None = None
@@ -47,6 +56,14 @@ class App(tk.Tk):
         self.todo: set[int] = set()  # lignes cochées "À appliquer"
         self.stat_rows = []
         self.stat_total = None
+        self.analysis = None           # (entrées, 1re entrée, dernière diffusion, fiches à vérifier)
+        self.scope_text = ""           # "n0, n+1" : ce qui a été analysé
+        self.issue_sort = None         # (colonne, décroissant)
+        self.stat_sort = None
+        self.issue_filter = None       # (libellé, fiches) venu d'un clic dans les statistiques
+        self.lib_filter = None
+        self.mb_found: set[int] = set()  # lignes dont la graphie vient de MusicBrainz
+        self.scope_labels = []
         self._build()
         self.after(200, self.load_databases)
 
@@ -83,11 +100,12 @@ class App(tk.Tk):
         self.nb.add(f, text="Catégories")
         bottom = ttk.Frame(f)
         bottom.pack(side="bottom", fill="x", pady=(6, 0))
-        ttk.Button(bottom, text="Analyser", command=self.analyze).pack(side="right")
+        self.analyze_btn = ttk.Button(bottom, text="Analyser", command=self.analyze)
+        self.analyze_btn.pack(side="right")
         ttk.Button(bottom, text="Toute la bibliothèque (catégories musicales)",
                    command=self.analyze_all_music).pack(side="right", padx=(0, 8))
-        self.sel_info = ttk.Label(bottom, text="Aucune catégorie cochée")
-        self.sel_info.pack(side="right", padx=10)
+        self.sel_info = ttk.Label(bottom, text="Aucune catégorie cochée", foreground="#1b6e3c")
+        self.sel_info.pack(side="left", padx=4)
         left = ttk.LabelFrame(f, text="Sélections enregistrées", padding=8)
         left.pack(side="left", fill="y")
         self.sel_list = tk.Listbox(left, width=34, height=14, exportselection=False)
@@ -106,6 +124,8 @@ class App(tk.Tk):
                         command=self.fill_categories).pack(side="left")
         ttk.Button(bar, text="Tout décocher", command=self.clear_checks).pack(side="left", padx=8)
         self.cat_search = self._search_box(bar, self.fill_categories)
+        ttk.Label(right, text="Clique sur une catégorie pour la cocher. Les catégories cochées restent toujours "
+                              "affichées, même avec un filtre ou une recherche.", foreground="#666").pack(anchor="w", pady=(4, 0))
         self.cat_tree = ttk.Treeview(right, columns=("fiches", "type"), selectmode="none")
         self.cat_tree.heading("#0", text="Catégorie (cliquer pour cocher)")
         self.cat_tree.heading("fiches", text="Fiches")
@@ -119,28 +139,52 @@ class App(tk.Tk):
         sb.pack(side="left", fill="y", pady=6)
         self.cat_tree.bind("<Button-1>", self.toggle_category)
 
+    def _scope_bar(self, parent):
+        """Rappel en haut d'un onglet : ce qui a été analysé."""
+        lbl = ttk.Label(parent, text="Aucune analyse pour l'instant : coche des catégories puis clique sur Analyser.",
+                        font=("Segoe UI", 10, "bold"))
+        lbl.pack(anchor="w", pady=(0, 4))
+        self.scope_labels.append(lbl)
+        return lbl
+
+    def _filter_bar(self, parent, on_clear):
+        """Bandeau "Filtre : ... [× Retirer le filtre]", caché tant qu'aucun filtre n'est actif."""
+        frame = tk.Frame(parent, background="#fff4d6")
+        lbl = tk.Label(frame, text="", background="#fff4d6", font=("Segoe UI", 10, "bold"))
+        lbl.pack(side="left", padx=8, pady=4)
+        ttk.Button(frame, text="× Retirer le filtre", command=on_clear).pack(side="left", padx=4, pady=2)
+        return frame, lbl
+
     def _build_stats(self):
         f = ttk.Frame(self.nb, padding=8)
         self.nb.add(f, text="Statistiques")
+        self._scope_bar(f)
+        ttk.Label(f, text="Clique sur un chiffre pour voir les titres concernés. Clique sur un titre de colonne pour trier.",
+                  foreground="#666").pack(anchor="w")
         cards = ttk.Frame(f)
         cards.pack(fill="x")
         self.cards = {}
         for key, label in (("titles", "Titres différents"), ("recent", "Ajoutés depuis moins de 6 mois"),
                            ("old", "Ajoutés il y a plus de 3 ans"), ("never", "Jamais diffusés"),
                            ("to_check", "Fiches à vérifier")):
-            box = ttk.LabelFrame(cards, text=label, padding=8)
+            box = ttk.LabelFrame(cards, text=label, padding=8, cursor=HAND)
             box.pack(side="left", fill="x", expand=True, padx=4)
-            v = ttk.Label(box, text="-", font=("Segoe UI", 16))
+            v = ttk.Label(box, text="-", font=("Segoe UI", 16, "underline"), foreground="#1a5fb4", cursor=HAND)
             v.pack()
+            for w in (box, v):
+                w.bind("<Button-1>", lambda e, k=key: self.open_stat(k, None))
             self.cards[key] = v
         cols = ("titles", "recent", "old", "never", "to_check")
         heads = ("Titres", "Moins de 6 mois", "Plus de 3 ans", "Jamais diffusés", "À vérifier")
-        self.stat_tree = ttk.Treeview(f, columns=cols, show="tree headings")
-        self.stat_tree.heading("#0", text="Catégorie")
+        self.stat_tree = ttk.Treeview(f, columns=cols, show="tree headings", selectmode="none", cursor=HAND)
+        self.stat_heads = {"#0": "Catégorie", **dict(zip(cols, heads))}
+        self.stat_tree.heading("#0", text="Catégorie", command=lambda: self.sort_stats("#0"))
         self.stat_tree.column("#0", width=300)
         for c, h in zip(cols, heads):
-            self.stat_tree.heading(c, text=h)
+            self.stat_tree.heading(c, text=h, command=lambda c=c: self.sort_stats(c))
             self.stat_tree.column(c, width=120, anchor="e")
+        self.stat_tree.tag_configure("total", font=("Segoe UI", 9, "bold"))
+        self.stat_tree.bind("<Button-1>", self._click_stat)
         self.stat_tree.pack(fill="both", expand=True, pady=8)
         note = ("Par catégorie : date d'entrée dans la catégorie. Total : plus ancienne entrée connue "
                 "(date d'ajout estimée). Un titre classé dans plusieurs catégories est compté dans chacune.")
@@ -150,8 +194,14 @@ class App(tk.Tk):
     def _build_corrections(self):
         f = ttk.Frame(self.nb, padding=8)
         self.nb.add(f, text="Corrections")
+        self._scope_bar(f)
+        ttk.Label(f, text="Double-clique sur une ligne pour la corriger. Ou coche ✓ plusieurs lignes, puis "
+                          "\"Appliquer les lignes cochées\". Clique sur un titre de colonne pour trier.",
+                  foreground="#666").pack(anchor="w")
+        self.issue_filter_bar = self._filter_bar(f, self.clear_issue_filter)
         bar = ttk.Frame(f)
         bar.pack(fill="x")
+        self.issue_filter_bar[0].anchor = bar  # le bandeau de filtre s'affiche au-dessus de cette barre
         ttk.Label(bar, text="Problème").pack(side="left")
         self.problem = ttk.Combobox(bar, width=36, state="readonly")
         self.problem.pack(side="left", padx=6)
@@ -165,10 +215,13 @@ class App(tk.Tk):
         cols = ("chk", "fiche", "cat", "prob", "actuel", "prop", "note")
         self.issue_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
         self.issue_tree.tag_configure("todo", background="#dff3e3")
+        self.issue_tree.tag_configure("mb", background="#ddeeff")
+        self.issue_heads = {}
         for c, h, w in (("chk", "✓", 34), ("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 190),
                         ("actuel", "Actuel (interprète / titre)", 300), ("prop", "Proposition", 300),
                         ("note", "Remarque", 170)):
-            self.issue_tree.heading(c, text=h)
+            self.issue_heads[c] = h
+            self.issue_tree.heading(c, text=h, command=lambda c=c: self.sort_issues(c))
             self.issue_tree.column(c, width=w, minwidth=30 if c == "chk" else 50, anchor="center" if c == "chk" else "w",
                                    stretch=c != "chk")
         sb = ttk.Scrollbar(f, orient="vertical", command=self.issue_tree.yview)
@@ -180,17 +233,17 @@ class App(tk.Tk):
         self.issue_tree.pack(side="left", fill="both", expand=True, pady=6)
         self.issue_tree.bind("<Double-1>", self._double_click)
         self.issue_tree.bind("<Button-1>", self._click_check)
-        for text, cmd in (("Modifier la proposition", self.edit_proposal),
+        for text, cmd in (("Corriger la fiche…", self.edit_proposal),
                           ("Chercher sur MusicBrainz", self.musicbrainz),
                           ("Graphie volontaire", self.mark_intended),
                           ("Ignorer", self.ignore),
                           ("Exporter en tableur", self.export_issues)):
             ttk.Button(side, text=text, command=cmd).pack(fill="x", pady=3)
         ttk.Separator(side).pack(fill="x", pady=10)
-        self.apply_btn = ttk.Button(side, text="Appliquer les lignes cochées", command=self.apply_changes, state="disabled")
+        self.apply_btn = ttk.Button(side, text="Appliquer les lignes cochées", command=self.apply_changes)
         self.apply_btn.pack(fill="x", pady=3)
         ttk.Button(side, text="Historique / Annuler", command=self.show_history).pack(fill="x", pady=3)
-        self.write_note = ttk.Label(side, text="Écriture possible seulement\nsur PC onair, base WinMedia.",
+        self.write_note = ttk.Label(side, text="Corrections écrites seulement\nsur PC onair, base WinMedia.",
                                     foreground="#666", justify="left")
         self.write_note.pack(pady=(12, 0), anchor="w")
 
@@ -212,9 +265,12 @@ class App(tk.Tk):
     def _build_library(self):
         f = ttk.Frame(self.nb, padding=8)
         self.nb.add(f, text="Bibliothèque")
+        self.lib_filter_bar = self._filter_bar(f, self.clear_lib_filter)
         bar = ttk.Frame(f)
         bar.pack(fill="x")
-        self.lib_scope = ttk.Label(bar, text="Analysez une ou plusieurs catégories pour afficher leurs fiches.")
+        self.lib_filter_bar[0].anchor = bar
+        self.lib_scope = ttk.Label(bar, text="Analysez une ou plusieurs catégories pour afficher leurs fiches.",
+                                   font=("Segoe UI", 10, "bold"))
         self.lib_scope.pack(side="left")
         self.lib_search = self._search_box(bar, self.fill_library)
         self.lib_count = ttk.Label(bar, text="")
@@ -226,6 +282,7 @@ class App(tk.Tk):
         ttk.Button(bottom, text="Exporter en tableur", command=self.export_library).pack(side="right", pady=(6, 0))
         cols = ("fiche", "perf", "title", "cat", "added", "last", "plays")
         heads = ("Fiche", "Interprète", "Titre", "Catégories", "Ajouté le", "Dernière diffusion", "Diffusions")
+        self.lib_heads = dict(zip(cols, heads))
         widths = (70, 240, 280, 160, 95, 130, 85)
         self.lib_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
         for c, h, w in zip(cols, heads, widths):
@@ -278,10 +335,8 @@ class App(tk.Tk):
         self.status.config(text=f"Connecté à {self.base.get()}{copy}", foreground="#1b6e3c")
         if self.db.can_write():
             self.mode.config(text="Écriture possible : base de diffusion (PC onair)", foreground="#c05a00")
-            self.apply_btn.config(state="normal")
         else:
             self.mode.config(text="Lecture seule : rien n'est modifié dans WinMedia", foreground="#1b6e3c")
-            self.apply_btn.config(state="disabled")
         self.fill_categories()
         self.fill_selections()
 
@@ -290,23 +345,14 @@ class App(tk.Tk):
     def fill_categories(self):
         t = self.cat_tree
         t.delete(*t.get_children())
-        cats = [c for c in self.categories if not self.only_music.get() or c.is_music]
+        # liste à plat (Category.Container est un dossier WinMedia, pas une catégorie parente) ;
+        # une catégorie cochée reste toujours affichée, même cachée par le filtre ou la recherche
         q = fold(self.cat_search.get().strip())
-        if q:  # recherche : liste à plat des catégories trouvées
-            cats = [c for c in cats if q in fold(c.name)]
-        shown = {c.id for c in cats}
-        children: dict[int | None, list] = {}
-        for c in cats:
-            parent = c.parent if c.parent in shown and not q else None
-            children.setdefault(parent, []).append(c)
-
-        def add(parent_iid, parent_id):
-            for c in sorted(children.get(parent_id, []), key=lambda c: c.name.lower()):
-                iid = str(c.id)
-                t.insert(parent_iid, "end", iid=iid, text=f"{ON if c.id in self.checked else OFF} {c.name}",
-                         values=(self.counts.get(c.id, 0), "Musique" if c.is_music else ""), open=True)
-                add(iid, c.id)
-        add("", None)
+        cats = [c for c in self.categories
+                if c.id in self.checked or ((not self.only_music.get() or c.is_music) and (not q or q in fold(c.name)))]
+        for c in sorted(cats, key=lambda c: (c.id not in self.checked, c.name.lower())):
+            t.insert("", "end", iid=str(c.id), text=f"{ON if c.id in self.checked else OFF} {c.name}",
+                     values=(self.counts.get(c.id, 0), "Musique" if c.is_music else ""))
         self.update_sel_info()
 
     def toggle_category(self, event):
@@ -318,15 +364,25 @@ class App(tk.Tk):
         name = next(c.name for c in self.categories if c.id == cid)
         self.cat_tree.item(iid, text=f"{ON if cid in self.checked else OFF} {name}")
         self.update_sel_info()
+        self.after(150, self.fill_categories)  # les catégories cochées remontent en haut
 
     def clear_checks(self):
         self.checked.clear()
         self.fill_categories()
 
+    def checked_names(self) -> list[str]:
+        return sorted((c.name for c in self.categories if c.id in self.checked), key=str.lower)
+
     def update_sel_info(self):
-        n = len(self.checked)
+        names = self.checked_names()
         fiches = sum(self.counts.get(c, 0) for c in self.checked)
-        self.sel_info.config(text="Aucune catégorie cochée" if not n else f"{n} catégorie(s) cochée(s), {fiches} classements")
+        if not names:
+            self.sel_info.config(text="Aucune catégorie cochée")
+            self.analyze_btn.config(text="Analyser")
+            return
+        self.sel_info.config(text="Cochées : " + ", ".join(names))
+        what = ", ".join(names) if len(names) <= 3 else f"{len(names)} catégories"
+        self.analyze_btn.config(text=f"Analyser {what} ({fmt_int(fiches)} fiches)")
 
     def fill_selections(self):
         self.sel_list.delete(0, "end")
@@ -366,6 +422,8 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Cochez une ou plusieurs catégories.")
             return
         ids = sorted(self.checked)
+        names = self.checked_names()
+        self.scope_text = ", ".join(names) if len(names) <= 8 else f"{len(names)} catégories ({', '.join(names[:5])}...)"
         self.status.config(text="Analyse en cours...", foreground="#666")
         self.config(cursor="watch")
 
@@ -420,25 +478,108 @@ class App(tk.Tk):
             issues = [i for i in issues if i.problem != "Interprète en majuscules"]
         self.issues = issues
         self.hidden = set()
+        self.mb_found = set()
+        self.issue_filter = None
+        self.lib_filter = None
         self.restore_todo()
         with_issues = {i.media_id for i in issues}
         cat_names = {c.id: c.name for c in self.categories}
+        self.analysis = (entries, first, last, with_issues)
         self.stat_rows, self.stat_total = stats.compute(entries, cat_names, first, last, with_issues)
-        t = self.stat_tree
-        t.delete(*t.get_children())
-        for r in self.stat_rows:
-            t.insert("", "end", text=r.name, values=(r.titles, r.recent, r.old, r.never, r.to_check))
+        self.fill_stats()
         tot = self.stat_total
-        t.insert("", "end", text=tot.name, values=(tot.titles, tot.recent, tot.old, tot.never, tot.to_check))
+        for lbl in self.scope_labels:
+            lbl.config(text=f"Analyse de : {self.scope_text}  ({fmt_int(tot.titles)} titres)")
         for k, lbl in self.cards.items():
-            lbl.config(text=f"{getattr(tot, k):,}".replace(",", " "))
+            lbl.config(text=fmt_int(getattr(tot, k)))
         self.problem.set("")
         self.update_problem_menu()
         self.problem.current(0)
+        self.show_filter_bar(self.issue_filter_bar, None)
+        self.show_filter_bar(self.lib_filter_bar, None)
         self.fill_issues()
+        self.fill_library()
         self.status.config(text=f"Analyse terminée : {tot.titles} titres, {len(with_issues)} fiches à vérifier",
                            foreground="#1b6e3c")
         self.nb.select(1)
+
+    # ------------------------------------------------------------ statistiques
+
+    def _arrows(self, tree, heads: dict, sort):
+        col, rev = sort if sort else (None, False)
+        for c, h in heads.items():
+            tree.heading(c, text=h + ((" ▼" if rev else " ▲") if c == col else ""))
+
+    def fill_stats(self):
+        t = self.stat_tree
+        t.delete(*t.get_children())
+        rows = list(self.stat_rows)
+        if self.stat_sort:
+            col, rev = self.stat_sort
+            key = (lambda r: r.name.lower()) if col == "#0" else (lambda r: getattr(r, col))
+            rows.sort(key=key, reverse=rev)
+        for r in rows:
+            t.insert("", "end", iid=f"c{r.cid}", text=r.name, values=tuple(getattr(r, k) for k in STAT_KEYS))
+        tot = self.stat_total
+        if tot:  # le total reste toujours en bas
+            t.insert("", "end", iid="total", text=tot.name, values=tuple(getattr(tot, k) for k in STAT_KEYS),
+                     tags=("total",))
+        self._arrows(t, self.stat_heads, self.stat_sort)
+
+    def sort_stats(self, col):
+        cur = self.stat_sort
+        self.stat_sort = (col, not cur[1] if cur and cur[0] == col else col != "#0")
+        self.fill_stats()
+
+    def _click_stat(self, event):
+        t = self.stat_tree
+        if t.identify_region(event.x, event.y) != "cell":
+            return
+        row, col = t.identify_row(event.y), t.identify_column(event.x)
+        if not row or col == "#0":
+            return
+        key = STAT_KEYS[int(col[1:]) - 1]
+        self.open_stat(key, None if row == "total" else int(row[1:]))
+
+    def open_stat(self, key, cid):
+        """Clic sur un chiffre : affiche les titres concernés (Bibliothèque, ou Corrections pour les fiches à vérifier)."""
+        if not self.analysis:
+            messagebox.showinfo(APP_TITLE, "Lance d'abord une analyse (onglet Catégories).")
+            return
+        entries, first, last, with_issues = self.analysis
+        ids = stats.members(entries, first, last, with_issues, key, cid)
+        where = next((c.name for c in self.categories if c.id == cid), "") if cid is not None else self.scope_text
+        label = f"{STAT_FR[key]}, {where} ({len(ids)} titre{'s' if len(ids) > 1 else ''})"
+        if key == "to_check":
+            self.issue_filter = (label, ids)
+            self.problem.set(self.problem["values"][0])
+            self.show_filter_bar(self.issue_filter_bar, label)
+            self.fill_issues()
+            self.nb.select(2)
+        else:
+            self.lib_filter = (label, ids)
+            self.show_filter_bar(self.lib_filter_bar, label)
+            self.fill_library()
+            self.nb.select(3)
+
+    def show_filter_bar(self, bar, label):
+        frame, lbl = bar
+        if label:
+            lbl.config(text=f"Filtre : {label}")
+            if not frame.winfo_ismapped():
+                frame.pack(fill="x", pady=(0, 4), before=frame.anchor)
+        else:
+            frame.pack_forget()
+
+    def clear_issue_filter(self):
+        self.issue_filter = None
+        self.show_filter_bar(self.issue_filter_bar, None)
+        self.fill_issues()
+
+    def clear_lib_filter(self):
+        self.lib_filter = None
+        self.show_filter_bar(self.lib_filter_bar, None)
+        self.fill_library()
 
     # ------------------------------------------------------------ corrections
 
@@ -521,7 +662,7 @@ class App(tk.Tk):
             return None
         n = int(row)
         if not self.issues[n].proposal:
-            messagebox.showinfo(APP_TITLE, "Cette ligne n'a pas de proposition : utilisez d'abord \"Modifier la proposition\".")
+            messagebox.showinfo(APP_TITLE, "Cette ligne n'a pas de proposition : double-clique dessus pour la corriger.")
             return "break"
         self.set_todo([n], n not in self.todo)
         return "break"
@@ -538,9 +679,24 @@ class App(tk.Tk):
 
         def match(i):
             return not q or q in fold(f"{i.media_id} {i.current['Performer']} {i.current['Title']} {' '.join(i.categories)}")
-        return [(n, i) for n, i in enumerate(self.issues)
-                if n not in self.hidden and match(i)
+        only = self.issue_filter[1] if self.issue_filter else None
+        rows = [(n, i) for n, i in enumerate(self.issues)
+                if n not in self.hidden and match(i) and (only is None or i.media_id in only)
                 and (p is None or (n in self.todo if p == TODO_LABEL else i.problem == p))]
+        if self.issue_sort:
+            col, rev = self.issue_sort
+            getters = {"chk": lambda n, i: n not in self.todo, "fiche": lambda n, i: i.media_id,
+                       "cat": lambda n, i: fold(", ".join(i.categories)), "prob": lambda n, i: fold(i.problem),
+                       "actuel": lambda n, i: fold(fmt_pair(i.current)),
+                       "prop": lambda n, i: fold(fmt_pair({**i.current, **i.proposal}) if i.proposal else ""),
+                       "note": lambda n, i: fold(i.note)}
+            rows.sort(key=lambda x: getters[col](*x), reverse=rev)
+        return rows
+
+    def sort_issues(self, col):
+        cur = self.issue_sort
+        self.issue_sort = (col, not cur[1] if cur and cur[0] == col else False)
+        self.fill_issues()
 
     def fill_issues(self):
         t = self.issue_tree
@@ -549,11 +705,14 @@ class App(tk.Tk):
         for n, i in rows:
             prop = {**i.current, **i.proposal}
             on = n in self.todo
-            t.insert("", "end", iid=str(n), tags=("todo",) if on else (),
+            tags = ("todo",) if on else ("mb",) if n in self.mb_found else ()
+            t.insert("", "end", iid=str(n), tags=tags,
                      values=(ON if on else OFF, i.media_id, ", ".join(i.categories), i.problem,
                              fmt_pair(i.current), fmt_pair(prop) if i.proposal else "", i.note))
         total = len(self.issues) - len(self.hidden)
-        self.issue_count.config(text=f"{len(rows)} remarques" if len(rows) == total else f"{len(rows)} remarques sur {total}")
+        word = "remarque" if len(rows) <= 1 else "remarques"
+        self.issue_count.config(text=f"{len(rows)} {word}" if len(rows) == total else f"{len(rows)} {word} sur {total}")
+        self._arrows(t, self.issue_heads, self.issue_sort)
 
     def selected(self):
         return [int(x) for x in self.issue_tree.selection()]
@@ -561,32 +720,90 @@ class App(tk.Tk):
     def edit_proposal(self):
         sel = self.selected()
         if len(sel) != 1:
-            messagebox.showinfo(APP_TITLE, "Sélectionnez une seule ligne.")
+            messagebox.showinfo(APP_TITLE, "Sélectionne une seule ligne (ou double-clique dessus).")
             return
-        i = self.issues[sel[0]]
+        self.correct_dialog(sel[0])
+
+    def correct_dialog(self, n: int):
+        """Corriger une fiche : [Corriger dans WinMedia] tout de suite, ou [Garder pour plus tard]."""
+        i = self.issues[n]
         prop = {**i.current, **i.proposal}
         win = tk.Toplevel(self)
-        win.title("Modifier la proposition")
+        win.title(f"Corriger la fiche {i.media_id}")
         win.transient(self)
-        entries = {}
+        win.grab_set()
+        ttk.Label(win, text=f"Fiche {i.media_id}  ·  {', '.join(i.categories)}  ·  {i.problem}",
+                  font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(10, 4))
+        entries, sources = {}, {}
         for r, key in enumerate(("Performer", "Title")):
-            ttk.Label(win, text=FIELD_FR[key]).grid(row=r * 2, column=0, sticky="w", padx=10, pady=(10, 0))
-            ttk.Label(win, text=f"Actuel : {i.current[key]}", foreground="#666").grid(row=r * 2, column=1, sticky="w", padx=10, pady=(10, 0))
+            base = 1 + r * 2
+            ttk.Label(win, text=FIELD_FR[key]).grid(row=base, column=0, sticky="w", padx=10, pady=(8, 0))
+            ttk.Label(win, text=f"Actuel : {i.current[key]}", foreground="#666").grid(row=base, column=1, sticky="w",
+                                                                                     padx=10, pady=(8, 0))
+            sources[key] = ttk.Label(win, text="", foreground="#1a5fb4")
+            sources[key].grid(row=base, column=2, sticky="e", padx=10, pady=(8, 0))
             v = tk.StringVar(value=prop[key])
-            ttk.Entry(win, textvariable=v, width=70).grid(row=r * 2 + 1, column=0, columnspan=2, padx=10, sticky="we")
+            ttk.Entry(win, textvariable=v, width=80).grid(row=base + 1, column=0, columnspan=3, padx=10, sticky="we")
             entries[key] = v
+        info = ttk.Label(win, text="", foreground="#666", wraplength=640, justify="left")
+        info.grid(row=5, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
+        if i.note:
+            info.config(text=i.note)
 
-        def ok():
-            i.proposal = {k: v.get().strip() for k, v in entries.items() if v.get().strip() != i.current[k]}
+        def mb_search():
+            info.config(text="Recherche sur MusicBrainz...")
+            win.update_idletasks()
+            found = self._musicbrainz_lookup(i)
+            if win.winfo_exists():
+                if not found:
+                    info.config(text="MusicBrainz n'a rien trouvé pour cette fiche (graphie inchangée).")
+                    return
+                for key, value in found.items():
+                    entries[key].set(value)
+                    sources[key].config(text="graphie MusicBrainz")
+                info.config(text="Graphie MusicBrainz trouvée pour : " + ", ".join(FIELD_FR[k].lower() for k in found)
+                                 + ". Vérifie avant de corriger.")
+
+        def new_values():
+            return {k: v.get().strip() for k, v in entries.items() if v.get().strip() != i.current[k]}
+
+        def keep():
+            i.proposal = new_values()
             win.destroy()
-            n = sel[0]
-            if i.proposal:  # une proposition enregistrée est cochée "À appliquer"
+            if i.proposal:
                 i.note = "Modifiée par toi"
                 i.edited = True
-                self.set_todo([n], True)
-            else:
-                self.set_todo([n], False)
-        ttk.Button(win, text="Enregistrer la proposition", command=ok).grid(row=5, column=1, sticky="e", padx=10, pady=10)
+            self.set_todo([n], bool(i.proposal))
+            self.status.config(text=f"Fiche {i.media_id} gardée pour plus tard (ligne cochée en vert).",
+                               foreground="#1b6e3c")
+
+        def write_now():
+            new = new_values()
+            if not new:
+                messagebox.showinfo(APP_TITLE, "Rien à corriger : la graphie est identique à l'actuelle.", parent=win)
+                return
+            why = self._cannot_write()
+            if why:
+                messagebox.showinfo(APP_TITLE, why, parent=win)
+                return
+            ok, msg = self._write_fiche(i.media_id, dict(i.current), new)
+            if not ok:
+                messagebox.showwarning(APP_TITLE, msg, parent=win)
+                return
+            win.destroy()
+            self.save_todo()
+            self.update_problem_menu()
+            self.fill_issues()
+            self.status.config(text=f"Fiche {i.media_id} corrigée dans WinMedia : {fmt_pair({**i.current, **new})}",
+                               foreground="#1b6e3c")
+
+        bar = ttk.Frame(win)
+        bar.grid(row=6, column=0, columnspan=3, sticky="we", padx=10, pady=12)
+        ttk.Button(bar, text="Chercher sur MusicBrainz", command=mb_search).pack(side="left")
+        ttk.Button(bar, text="Corriger dans WinMedia", command=write_now).pack(side="right")
+        ttk.Button(bar, text="Garder pour plus tard", command=keep).pack(side="right", padx=6)
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
 
     def ignore(self):
         self.hidden.update(self.selected())
@@ -616,44 +833,89 @@ class App(tk.Tk):
         self.update_problem_menu()
         self.fill_issues()
 
+    def _musicbrainz_lookup(self, i) -> dict:
+        """Graphies MusicBrainz trouvées pour une fiche : {champ: graphie}, seulement si elle diffère."""
+        try:
+            artist = musicbrainz.official_artist(i.current["Performer"].split(" feat.")[0])
+            title = musicbrainz.official_title(i.current["Title"], artist or i.current["Performer"])
+        except Exception:  # noqa: BLE001
+            return {}
+        found = {}
+        if artist:
+            base = i.current["Performer"]
+            found["Performer"] = artist + base[len(base.split(" feat.")[0]):]
+        if title:
+            found["Title"] = title
+        return found
+
     def musicbrainz(self):
         sel = self.selected()
         if not sel:
-            messagebox.showinfo(APP_TITLE, "Sélectionnez les lignes à vérifier (une seconde par recherche).")
+            messagebox.showinfo(APP_TITLE, "Sélectionne les lignes à vérifier (une seconde par recherche). "
+                                           "Pour une seule fiche, tu peux aussi double-cliquer dessus.")
             return
         self.status.config(text=f"MusicBrainz : 0 / {len(sel)}", foreground="#666")
 
         def work():
-            found = 0
+            found_rows = []
             for k, n in enumerate(sel, 1):
                 i = self.issues[n]
-                try:
-                    artist = musicbrainz.official_artist(i.current["Performer"].split(" feat.")[0])
-                    title = musicbrainz.official_title(i.current["Title"], artist or i.current["Performer"])
-                except Exception:  # noqa: BLE001
-                    artist = title = None
-                prop = dict(i.proposal)
-                if artist:
-                    base = i.current["Performer"]
-                    guest = base[len(base.split(" feat.")[0]):]
-                    prop["Performer"] = artist + guest
-                if title:
-                    prop["Title"] = title
-                prop = {key: v for key, v in prop.items() if v != i.current[key]}
-                if artist or title:
-                    found += 1
-                    i.proposal = prop
-                    i.note = "Graphie MusicBrainz"
+                found = self._musicbrainz_lookup(i)
+                if found:
+                    prop = {**i.proposal, **found}
+                    i.proposal = {key: v for key, v in prop.items() if v != i.current[key]}
+                    parts = [f"{FIELD_FR[key].lower()} : {'MusicBrainz' if key in found else 'règles'}"
+                             for key in ("Performer", "Title") if key in prop]
+                    i.note = "Graphie " + ", ".join(parts)
+                    found_rows.append(n)
                 self.after(0, lambda k=k: self.status.config(text=f"MusicBrainz : {k} / {len(sel)}"))
-            self.after(0, lambda: (self.fill_issues(), self.status.config(
-                text=f"MusicBrainz : {found} graphie(s) officielle(s) trouvée(s) sur {len(sel)}", foreground="#1b6e3c")))
+
+            def done():
+                self.mb_found.update(found_rows)
+                self.fill_issues()
+                shown = [str(n) for n in found_rows if self.issue_tree.exists(str(n))]
+                if shown:  # les lignes trouvées restent sélectionnées et visibles (en bleu)
+                    self.issue_tree.selection_set(shown)
+                    self.issue_tree.see(shown[0])
+                self.status.config(text=f"MusicBrainz : {len(found_rows)} graphie(s) trouvée(s) sur {len(sel)} "
+                                        "(lignes en bleu, colonne Proposition). Coche ✓ celles à appliquer.",
+                                   foreground="#1b6e3c")
+            self.after(0, done)
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ écriture (version 2)
 
+    def _cannot_write(self) -> str | None:
+        """Pourquoi on ne peut pas écrire (message à afficher), ou None si c'est possible."""
+        if not self.db:
+            return "Connecte-toi d'abord : serveur \"PC onair\", base WinMedia, puis \"Se connecter\"."
+        if not self.db.can_write():
+            return ("Tu es connecté à une copie (réplique du PC coor ou copie datée) : les corrections n'y servent à rien.\n\n"
+                    "Choisis le serveur \"PC onair (base de diffusion, à jour)\", la base WinMedia, puis \"Se connecter\". "
+                    "Tes lignes cochées seront gardées.")
+        return None
+
+    def _write_fiche(self, mid: int, current: dict, new: dict) -> tuple[bool, str]:
+        """Écrit une fiche dans WinMedia, la note dans l'historique et retire ses remarques de la liste."""
+        try:
+            before = self.db.apply_change(mid, current, new)
+        except ChangedMeanwhile as e:
+            return False, str(e)
+        except Exception as e:  # noqa: BLE001
+            return False, f"Fiche {mid} : {e}"
+        after = {**{k: before[k] for k in ("Performer", "Title")}, **new}
+        store.add_history({"date": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "serveur": self.db.server,
+                           "fiche": mid, "avant": {k: before[k] for k in ("Performer", "Title")}, "apres": after})
+        for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
+            if i.media_id == mid:
+                self.hidden.add(n)
+                self.todo.discard(n)
+        return True, ""
+
     def apply_changes(self):
-        if not self.db or not self.db.can_write():
-            messagebox.showinfo(APP_TITLE, "Connectez-vous à PC onair, base WinMedia, pour écrire.")
+        why = self._cannot_write()
+        if why:
+            messagebox.showinfo(APP_TITLE, why)
             return
         # une fiche peut avoir plusieurs remarques : on fusionne les propositions sélectionnées
         changes: dict[int, dict] = {}
@@ -677,22 +939,11 @@ class App(tk.Tk):
             return
         done, refused = 0, []
         for mid, c in changes.items():
-            try:
-                before = self.db.apply_change(mid, c["current"], c["new"])
-            except ChangedMeanwhile as e:
-                refused.append(str(e))
-                continue
-            except Exception as e:  # noqa: BLE001
-                refused.append(f"Fiche {mid} : {e}")
-                continue
-            after = {**{k: before[k] for k in ("Performer", "Title")}, **c["new"]}
-            store.add_history({"date": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "serveur": self.db.server,
-                               "fiche": mid, "avant": {k: before[k] for k in ("Performer", "Title")}, "apres": after})
-            for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
-                if i.media_id == mid:
-                    self.hidden.add(n)
-                    self.todo.discard(n)
-            done += 1
+            ok, msg = self._write_fiche(mid, c["current"], c["new"])
+            if ok:
+                done += 1
+            else:
+                refused.append(msg)
         self.save_todo()
         self.update_problem_menu()
         self.fill_issues()
@@ -800,12 +1051,13 @@ class App(tk.Tk):
         self.library = list(rows.values())
         names = sorted(cat_names.get(i, "") for i in ids)
         what = ", ".join(names) if len(names) <= 6 else f"{len(names)} catégories"
-        self.lib_scope.config(text=f"Fiches de {what} ({len(self.library):,} titres)".replace(",", " "))
+        self.lib_scope.config(text=f"Fiches de {what} ({fmt_int(len(self.library))} titres)")
         self.fill_library()
 
     def library_rows(self):
         q = fold(self.lib_search.get().strip())
-        rows = [r for r in self.library if not q or q in r["key"]]
+        only = self.lib_filter[1] if self.lib_filter else None
+        rows = [r for r in self.library if (not q or q in r["key"]) and (only is None or r["fiche"] in only)]
         col, rev = self.lib_sort
         text = col in ("perf", "title", "cat")
         rows.sort(key=lambda r: (r[col] is None, fold(r[col]) if text else r[col] if r[col] is not None else 0),
@@ -823,6 +1075,7 @@ class App(tk.Tk):
                                         fmt_date(r["last"]) or "jamais", r["plays"]))
         n = len(self.library)
         self.lib_count.config(text="" if not n else f"{len(rows)} titres sur {n}" if len(rows) != n else "")
+        self._arrows(t, self.lib_heads, self.lib_sort)
 
     def sort_library(self, col):
         cur, rev = self.lib_sort

@@ -1,4 +1,4 @@
-from graffiti_biblio.rules import analyze, find_duplicates, name_case
+from graffiti_biblio.rules import analyze, find_duplicates, join_guests, name_case, sentence_case
 
 def probs(p, t, exc=None):
     return {i.problem: i.proposal for i in analyze(1, p, t, exc)}
@@ -41,5 +41,35 @@ def test_duplicates():
     assert len(d) == 1 and d[0].media_id == 2 and d[0].proposal == {"Performer": "Iggy Pop", "Title": "Nobody's City"}
 
 def test_name_case():
-    assert name_case("MC SALO") == "Mc Salo"
+    assert name_case("MC SALO") == "MC Salo"  # sigle sans voyelle gardé
     assert name_case("AKHENATON & LA FONKY FAMILY") == "Akhenaton & La Fonky Family"
+
+
+def test_initiales():
+    assert probs("F.U.Y.A", "Hello") == {}
+    assert probs("I.T.", "Song") == {}
+    assert probs("Artiste", "D.I.Y. love") == {}
+    assert probs("f.u.y.a", "Song")["Initiales en minuscules"] == {"Performer": "F.U.Y.A"}
+    assert probs("Artiste", "i.t. crowd") == {"Initiales en minuscules": {"Title": "I.T. crowd"}}
+    assert name_case("D.I.Y. LOVE") == "D.I.Y. Love"
+
+
+def test_sigles():
+    assert probs("NTM", "Paris sous les bombes") == {}
+    assert probs("Artiste", "Live at the BBC") == {}
+    assert probs("SUPREME NTM", "LIVE AT THE BBC") == {
+        "Interprète en majuscules": {"Performer": "Supreme NTM"}, "Titre en majuscules": {"Title": "Live at the BBC"}}
+    assert name_case("DJ SHADOW") == "DJ Shadow"
+    assert sentence_case("LOVE song") == "LOVE song"
+
+
+def test_plusieurs_invites():
+    assert join_guests(["X", "Y", "Z"]) == "X, Y & Z"
+    assert probs("A feat. B", "Titre feat. C")["feat. dans l'interprète"] == {"Performer": "A", "Title": "Titre (feat. B & C)"}
+
+
+def test_regles_desactivees():
+    assert analyze(1, "Artiste", "hello", disabled={"Minuscule au début du titre"}) == []
+    d = find_duplicates([(1, "Iggy Pop", "City"), (2, "IGGY POP", "city"), (3, "Iggy Pop", "City")],
+                        disabled={"Doublon : graphie différente"})
+    assert d == []

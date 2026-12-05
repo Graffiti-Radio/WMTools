@@ -5,7 +5,9 @@ Outil Windows d'analyse et de correction de la bibliothèque WinMedia de Graffit
 
 Utilisation : cocher des catégories puis "Analyser" ; dans Statistiques, cliquer sur un chiffre pour voir les titres ;
 dans Corrections, double-cliquer sur une ligne pour la corriger ("Corriger dans WinMedia" ou "Garder pour plus tard") ;
-cliquer sur un titre de colonne pour trier.
+cliquer sur un titre de colonne pour trier ; "Cocher toute la liste" coche les lignes affichées.
+Onglet Règles : activer ou désactiver chaque règle, voir les règles toujours appliquées, gérer les graphies volontaires.
+Un doublon (nom déjà porté par une autre fiche, refusé par WinMedia) est expliqué dans une fenêtre dédiée.
 
 Version 2 : l'outil peut **écrire les corrections validées** dans WinMedia, une fiche à la fois
 (jamais les doublons), uniquement sur la base de travail du PC onair. Chaque écriture fait comme WinMedia :

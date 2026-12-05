@@ -62,6 +62,12 @@ class ChangedMeanwhile(Exception):
     """La fiche ne correspond plus à ce que l'outil a lu : on n'écrit rien."""
 
 
+def is_duplicate_error(e: Exception) -> bool:
+    """Refus de SQL Server : une autre fiche porte déjà ce nom (contrainte MediaPerformerTitleVersion)."""
+    text = str(e)
+    return "2627" in text or "2601" in text or "duplicate key" in text.lower()
+
+
 def _sql_text(s: str) -> str:
     """Texte au format du Journal de WinMedia : N'...' avec les apostrophes doublées."""
     return "N'" + (s or "").replace("'", "''") + "'"
@@ -193,6 +199,24 @@ class WinMediaDB:
             raise
         finally:
             conn.close()
+
+    def same_name(self, media_id: int, performer: str, title: str) -> list[dict]:
+        """Doublon : la fiche media_id et l'autre fiche qui porte déjà ce nom (même version).
+        WinMedia interdit deux fiches avec le même interprète, titre et version (casse ignorée)."""
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            "SELECT m.IMedia, m.Performer, m.Title, m.Version FROM Media m WHERE m.IMedia = ? OR "
+            "(m.Performer = ? AND m.Title = ? AND m.Version = (SELECT Version FROM Media WHERE IMedia = ?) "
+            "AND m.IMedia <> ?)", media_id, performer, title, media_id, media_id).fetchall()
+        out = []
+        for r in sorted(rows, key=lambda r: r[0] != media_id):
+            cats = [c[0] for c in cur.execute(
+                f"SELECT c.Name FROM Belong b JOIN Category c ON c.ICategory = b.Category "
+                f"WHERE b.Media = ? AND b.{CURRENT} ORDER BY c.Name", r[0]).fetchall()]
+            last = cur.execute("SELECT MAX(Hour) FROM History WHERE Media = ?", r[0]).fetchone()[0]
+            out.append({"fiche": r[0], "Performer": r[1] or "", "Title": r[2] or "", "Version": r[3] or "",
+                        "categories": ", ".join(cats), "derniere": last})
+        return out
 
     def close(self):
         self.conn.close()

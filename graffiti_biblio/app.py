@@ -9,10 +9,10 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import musicbrainz, rules, stats, store
-from .db import SERVERS, ChangedMeanwhile, WinMediaDB
+from .db import SERVERS, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
@@ -63,6 +63,7 @@ class App(tk.Tk):
         self.issue_filter = None       # (libellé, fiches) venu d'un clic dans les statistiques
         self.lib_filter = None
         self.mb_found: set[int] = set()  # lignes dont la graphie vient de MusicBrainz
+        self.written: set[int] = set()   # fiches corrigées depuis la dernière analyse
         self.scope_labels = []
         self._build()
         self.after(200, self.load_databases)
@@ -94,6 +95,7 @@ class App(tk.Tk):
         self._build_stats()
         self._build_corrections()
         self._build_library()
+        self._build_rules()
 
     def _build_categories(self):
         f = ttk.Frame(self.nb, padding=8)
@@ -209,9 +211,9 @@ class App(tk.Tk):
         self.issue_search = self._search_box(bar, self.fill_issues)
         self.issue_count = ttk.Label(bar, text="")
         self.issue_count.pack(side="left", padx=8)
-        self.caps_ok = tk.BooleanVar(value=store.settings().get("caps_convention", True))
-        ttk.Checkbutton(bar, text="Interprètes en majuscules : convention de la radio (ne pas signaler)",
-                        variable=self.caps_ok, command=self.toggle_caps).pack(side="right")
+        ttk.Button(bar, text="Tout décocher", command=self.uncheck_all).pack(side="right")
+        self.check_all_btn = ttk.Button(bar, text="Cocher toute la liste", command=self.check_all)
+        self.check_all_btn.pack(side="right", padx=6)
         cols = ("chk", "fiche", "cat", "prob", "actuel", "prop", "note")
         self.issue_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
         self.issue_tree.tag_configure("todo", background="#dff3e3")
@@ -295,6 +297,70 @@ class App(tk.Tk):
         self.lib_tree.pack(side="left", fill="both", expand=True, pady=6)
         self.library: list[dict] = []
         self.lib_sort = ("perf", False)
+
+    def _build_rules(self):
+        f = ttk.Frame(self.nb, padding=8)
+        self.nb.add(f, text="Règles")
+        box = ttk.LabelFrame(f, text="Règles de la charte (une règle décochée n'est plus signalée dans Corrections)",
+                             padding=8)
+        box.pack(side="left", fill="y")
+        right = ttk.Frame(f)
+        right.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        disabled = store.disabled_rules()
+        self.rule_vars = {}
+        for r, (name, before, after) in enumerate(rules.RULES):
+            v = tk.BooleanVar(value=name not in disabled)
+            self.rule_vars[name] = v
+            ttk.Checkbutton(box, text=name, variable=v, command=self.save_rules).grid(row=r, column=0, sticky="w")
+            ex = f"{before}  →  {after}" if after else before
+            ttk.Label(box, text=ex, foreground="#666").grid(row=r, column=1, sticky="w", padx=(20, 0))
+        ttk.Label(box, text="\"Interprète en majuscules\" reste décochée tant que le RDS n'affiche pas\n"
+                            "correctement les accents (convention de la radio).",
+                  foreground="#c05a00", justify="left").grid(row=len(rules.RULES), column=0, columnspan=2, sticky="w",
+                                                            pady=(6, 0))
+        always = ttk.LabelFrame(right, text="Toujours respecté (pas de case)", padding=8)
+        always.pack(fill="x")
+        for line in rules.ALWAYS:
+            ttk.Label(always, text="· " + line, wraplength=420, justify="left").pack(anchor="w", pady=1)
+        exc = ttk.LabelFrame(right, text="Graphies volontaires (jamais signalées)", padding=8)
+        exc.pack(fill="both", expand=True, pady=(8, 0))
+        side = ttk.Frame(exc)
+        side.pack(side="right", fill="y", padx=(8, 0))
+        self.exc_list = tk.Listbox(exc, height=8, selectmode="extended")
+        sb = ttk.Scrollbar(exc, orient="vertical", command=self.exc_list.yview)
+        self.exc_list.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.exc_list.pack(side="left", fill="both", expand=True)
+        ttk.Button(side, text="Ajouter…", command=self.add_exception).pack(fill="x", pady=2)
+        ttk.Button(side, text="Retirer", command=self.remove_exception).pack(fill="x", pady=2)
+        ttk.Label(side, text="Prise en compte\nà la prochaine\nanalyse.", foreground="#666", justify="left"
+                  ).pack(anchor="w", pady=(8, 0))
+        self.fill_exceptions()
+
+    def save_rules(self):
+        store.save_disabled_rules({name for name, v in self.rule_vars.items() if not v.get()})
+        self.refresh_after_rules()
+
+    def fill_exceptions(self):
+        self.exc_list.delete(0, "end")
+        for v in sorted(store.exceptions(), key=str.lower):
+            self.exc_list.insert("end", v)
+
+    def add_exception(self):
+        v = simpledialog.askstring(APP_TITLE, "Graphie à ne jamais signaler (interprète ou titre, écrit exactement) :",
+                                   parent=self)
+        if v and v.strip():
+            store.add_exception(v.strip())
+            self.fill_exceptions()
+
+    def remove_exception(self):
+        values = [self.exc_list.get(i) for i in self.exc_list.curselection()]
+        if not values:
+            messagebox.showinfo(APP_TITLE, "Sélectionne une ou plusieurs graphies à retirer.")
+            return
+        for v in values:
+            store.remove_exception(v)
+        self.fill_exceptions()
 
     # ------------------------------------------------------------ connexion
 
@@ -422,6 +488,7 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Cochez une ou plusieurs catégories.")
             return
         ids = sorted(self.checked)
+        self.written = set()
         names = self.checked_names()
         self.scope_text = ", ".join(names) if len(names) <= 8 else f"{len(names)} catégories ({', '.join(names[:5])}...)"
         self.status.config(text="Analyse en cours...", foreground="#666")
@@ -464,20 +531,19 @@ class App(tk.Tk):
             i.categories = sorted(set(cats_of.get(i.media_id, [])))
         return issues
 
-    def toggle_caps(self):
-        st = store.settings()
-        st["caps_convention"] = self.caps_ok.get()
-        store.save_settings(st)
+    def refresh_after_rules(self):
+        """Une règle a été cochée ou décochée : la liste des corrections est recalculée."""
         if getattr(self, "_last", None):
             self.show_results(*self._last)
 
     def show_results(self, entries, first, last, issues):
         self.config(cursor="")
         self._last = (entries, first, last, issues)
-        if self.caps_ok.get():
-            issues = [i for i in issues if i.problem != "Interprète en majuscules"]
+        disabled = store.disabled_rules()
+        issues = [i for i in issues if i.problem not in disabled]
         self.issues = issues
-        self.hidden = set()
+        # les fiches déjà corrigées depuis l'analyse restent retirées (leurs remarques ne sont plus à jour)
+        self.hidden = {n for n, i in enumerate(issues) if i.media_id in self.written}
         self.mb_found = set()
         self.issue_filter = None
         self.lib_filter = None
@@ -693,6 +759,23 @@ class App(tk.Tk):
             rows.sort(key=lambda x: getters[col](*x), reverse=rev)
         return rows
 
+    def check_all(self):
+        """Coche toutes les lignes affichées (filtre, recherche) qui ont une proposition."""
+        rows = [n for n, i in self.visible_issues() if i.proposal and n not in self.todo]
+        if not rows:
+            messagebox.showinfo(APP_TITLE, "Aucune ligne à cocher dans la liste affichée.")
+            return
+        if len(rows) > 20 and not messagebox.askyesno(
+                APP_TITLE, f"Cocher les {len(rows)} lignes affichées ?\n\nRelis les propositions avant d'appliquer : "
+                           "la fenêtre de confirmation te montrera la liste complète."):
+            return
+        self.set_todo(rows, True)
+        self.status.config(text=f"{len(rows)} ligne(s) cochée(s).", foreground="#1b6e3c")
+
+    def uncheck_all(self):
+        if self.todo:
+            self.set_todo(sorted(self.todo), False)
+
     def sort_issues(self, col):
         cur = self.issue_sort
         self.issue_sort = (col, not cur[1] if cur and cur[0] == col else False)
@@ -713,6 +796,8 @@ class App(tk.Tk):
         word = "remarque" if len(rows) <= 1 else "remarques"
         self.issue_count.config(text=f"{len(rows)} {word}" if len(rows) == total else f"{len(rows)} {word} sur {total}")
         self._arrows(t, self.issue_heads, self.issue_sort)
+        can = sum(1 for n, i in rows if i.proposal and n not in self.todo)
+        self.check_all_btn.config(text=f"Cocher toute la liste ({can})")
 
     def selected(self):
         return [int(x) for x in self.issue_tree.selection()]
@@ -786,7 +871,10 @@ class App(tk.Tk):
             if why:
                 messagebox.showinfo(APP_TITLE, why, parent=win)
                 return
-            ok, msg = self._write_fiche(i.media_id, dict(i.current), new)
+            ok, msg, dup = self._write_fiche(i.media_id, dict(i.current), new)
+            if dup:
+                self.show_duplicates([dup], parent=win)
+                return
             if not ok:
                 messagebox.showwarning(APP_TITLE, msg, parent=win)
                 return
@@ -827,6 +915,7 @@ class App(tk.Tk):
             return
         for v in values:
             store.add_exception(v)
+        self.fill_exceptions()
         self.hidden.update(n for n, i in enumerate(self.issues)
                            if i.current["Performer"] in values or i.current["Title"] in values)
         self.save_todo()
@@ -895,22 +984,31 @@ class App(tk.Tk):
                     "Tes lignes cochées seront gardées.")
         return None
 
-    def _write_fiche(self, mid: int, current: dict, new: dict) -> tuple[bool, str]:
-        """Écrit une fiche dans WinMedia, la note dans l'historique et retire ses remarques de la liste."""
+    def _write_fiche(self, mid: int, current: dict, new: dict) -> tuple[bool, str, list | None]:
+        """Écrit une fiche dans WinMedia, la note dans l'historique et retire ses remarques de la liste.
+        Retourne (écrit ?, message, doublon) ; doublon = les deux fiches si le nom est déjà pris."""
         try:
             before = self.db.apply_change(mid, current, new)
         except ChangedMeanwhile as e:
-            return False, str(e)
+            return False, str(e), None
         except Exception as e:  # noqa: BLE001
-            return False, f"Fiche {mid} : {e}"
+            if is_duplicate_error(e):
+                want = {**current, **new}
+                try:
+                    rows = self.db.same_name(mid, want["Performer"], want["Title"])
+                except Exception:  # noqa: BLE001
+                    rows = []
+                return False, f"Fiche {mid} : une autre fiche porte déjà ce nom.", {"fiche": mid, "nom": want, "rows": rows}
+            return False, f"Fiche {mid} : {e}", None
         after = {**{k: before[k] for k in ("Performer", "Title")}, **new}
         store.add_history({"date": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "serveur": self.db.server,
                            "fiche": mid, "avant": {k: before[k] for k in ("Performer", "Title")}, "apres": after})
+        self.written.add(mid)
         for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
             if i.media_id == mid:
                 self.hidden.add(n)
                 self.todo.discard(n)
-        return True, ""
+        return True, "", None
 
     def apply_changes(self):
         why = self._cannot_write()
@@ -937,21 +1035,65 @@ class App(tk.Tk):
             return
         if not self.confirm_changes(changes):
             return
-        done, refused = 0, []
+        done, refused, dups = 0, [], []
         for mid, c in changes.items():
-            ok, msg = self._write_fiche(mid, c["current"], c["new"])
+            ok, msg, dup = self._write_fiche(mid, c["current"], c["new"])
             if ok:
                 done += 1
+            elif dup:
+                dups.append(dup)
             else:
                 refused.append(msg)
         self.save_todo()
         self.update_problem_menu()
         self.fill_issues()
         msg = f"{done} fiche(s) modifiée(s) dans WinMedia."
+        if dups:
+            msg += f"\n\n{len(dups)} doublon(s) : le détail s'affiche dans la fenêtre suivante."
         if refused:
             msg += "\n\nNon modifiées :\n" + "\n".join(refused)
-        msg += "\n\nRelancez l'analyse pour voir la liste à jour."
-        (messagebox.showwarning if refused else messagebox.showinfo)(APP_TITLE, msg)
+        msg += "\n\nRelance l'analyse pour voir la liste à jour."
+        (messagebox.showwarning if refused or dups else messagebox.showinfo)(APP_TITLE, msg)
+        if dups:
+            self.show_duplicates(dups)
+
+    def show_duplicates(self, dups: list[dict], parent=None):
+        """Doublon : la fiche ne peut pas prendre ce nom, une autre fiche le porte déjà."""
+        win = tk.Toplevel(parent or self)
+        win.title("Doublon" if len(dups) == 1 else f"{len(dups)} doublons")
+        win.transient(parent or self)
+        lines = []
+        for d in dups:
+            nom = fmt_pair(d["nom"])
+            ttk.Label(win, text=f"Doublon : la fiche {d['fiche']} ne peut pas prendre ce nom", font=("Segoe UI", 11, "bold")
+                      ).pack(anchor="w", padx=12, pady=(12, 0))
+            ttk.Label(win, text=f"Une autre fiche porte déjà \"{nom}\".").pack(anchor="w", padx=12)
+            cols = ("fiche", "perf", "title", "version", "cats", "last")
+            tree = ttk.Treeview(win, columns=cols, show="headings", height=max(2, len(d["rows"])))
+            for c, h, w in (("fiche", "Fiche", 70), ("perf", "Interprète", 220), ("title", "Titre", 240),
+                            ("version", "Version", 90), ("cats", "Catégories", 180), ("last", "Dernière diffusion", 130)):
+                tree.heading(c, text=h)
+                tree.column(c, width=w)
+            lines.append(f"Doublon : fiche {d['fiche']} -> {nom}")
+            for r in d["rows"]:
+                last = fmt_date(r["derniere"]) or "jamais"
+                tree.insert("", "end", values=(r["fiche"], r["Performer"], r["Title"], r["Version"] or "-",
+                                               r["categories"] or "-", last))
+                lines.append(f"  {r['fiche']} | {r['Performer']} | {r['Title']} | {r['Version'] or '-'} | "
+                             f"{r['categories'] or '-'} | {last}")
+            tree.pack(fill="x", padx=12, pady=4)
+        ttk.Label(win, text="Garde l'une des deux fiches dans WinMedia (supprime l'autre), ou remplis le champ Version "
+                            "(ex. \"Live\") si ce sont deux enregistrements différents. La ligne reste cochée : "
+                            "tu pourras réessayer ensuite.", wraplength=760, justify="left", foreground="#444"
+                  ).pack(anchor="w", padx=12, pady=(6, 0))
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=12, pady=12)
+
+        def copy():
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(lines))
+        ttk.Button(bar, text="Fermer", command=win.destroy).pack(side="right")
+        ttk.Button(bar, text="Copier", command=copy).pack(side="right", padx=6)
 
     def confirm_changes(self, changes) -> bool:
         win = tk.Toplevel(self)

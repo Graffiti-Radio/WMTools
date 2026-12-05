@@ -63,11 +63,70 @@ def letters(s: str) -> str:
     return "".join(c for c in s if c.isalpha())
 
 
-def is_all_caps(s: str) -> bool:
+# Initiales : lettres seules séparées par des points (F.U.Y.A, I.T., D.I.Y., J.)
+INITIALS_RE = re.compile(r"^[^\W\d_](?:\.[^\W\d_])+\.?$|^[^\W\d_]\.$")
+VOWELS = set("aeiouyàâäéèêëîïôöùûüÿAEIOUYÀÂÄÉÈÊËÎÏÔÖÙÛÜŸ")
+
+
+def _split(tok: str) -> tuple[str, str, str]:
+    """Sépare la ponctuation autour d'un mot : '(I.T.)' -> '(', 'I.T.', ')'."""
+    m = re.match(r"^([\(\[\"'«]*)(.*?)([\)\]\"',;:!?»]*)$", tok)
+    return m.group(1), m.group(2), m.group(3)
+
+
+def is_initials(core: str) -> bool:
+    return bool(INITIALS_RE.match(core))
+
+
+def is_sigle(core: str, field_caps: bool) -> bool:
+    """Sigle à garder en majuscules (NTM, TTC, DJ, MC).
+
+    Dans un champ écrit normalement : tout mot de 2 à 4 lettres en majuscules ("Live at the BBC").
+    Dans un champ entièrement en majuscules, on ne peut pas distinguer un sigle d'un mot :
+    seuls les mots courts sans voyelle sont gardés ("SUPREME NTM" -> "Supreme NTM", "DJ SHADOW" -> "DJ Shadow")."""
+    if not (2 <= len(core) <= 4 and core.isalpha() and core.isupper()):
+        return False
+    return not field_caps or not (set(core) & VOWELS)
+
+
+def _protected(tok: str, field_caps: bool) -> str | None:
+    """Forme imposée d'un mot (initiales en majuscules, sigle inchangé), ou None."""
+    lead, core, trail = _split(tok)
+    if is_initials(core):
+        return lead + core.upper() + trail
+    if is_sigle(core, field_caps):
+        return tok
+    return None
+
+
+def _field_caps(s: str) -> bool:
     l = letters(s)
-    if len(l) < 4:
-        return False  # sigles courts (IAM, TTC, ZS) : probablement voulus
-    return l == l.upper() and l != l.lower()
+    return bool(l) and l == l.upper() and l != l.lower()
+
+
+def fix_initials(s: str) -> str:
+    """f.u.y.a -> F.U.Y.A (initiales toujours en majuscules)."""
+    out = []
+    for tok in s.split(" "):
+        lead, core, trail = _split(tok)
+        out.append(lead + core.upper() + trail if is_initials(core) else tok)
+    return " ".join(out)
+
+
+def is_all_caps(s: str) -> bool:
+    """Champ en majuscules à corriger : on ne compte pas les initiales ni les sigles sans voyelle."""
+    if not _field_caps(s):
+        return False
+    rest = "".join(letters(tok) for tok in s.split(" ") if _protected(tok, True) is None)
+    return len(rest) >= 4  # sigles courts (IAM, TTC, ZS) : probablement voulus
+
+
+def join_guests(guests: list[str]) -> str:
+    """["X"] -> "X" ; ["X", "Y"] -> "X & Y" ; ["X", "Y", "Z"] -> "X, Y & Z"."""
+    guests = [g for g in guests if g]
+    if len(guests) <= 1:
+        return "".join(guests)
+    return ", ".join(guests[:-1]) + " & " + guests[-1]
 
 
 def cap_word(w: str) -> str:
@@ -82,13 +141,17 @@ def cap_word(w: str) -> str:
 
 
 def name_case(s: str) -> str:
-    """IGGY POP & NICK CAVE -> Iggy Pop & Nick Cave (pour les interprètes)."""
-    words = s.split(" ")
+    """IGGY POP & NICK CAVE -> Iggy Pop & Nick Cave (pour les interprètes).
+    Les initiales (F.U.Y.A) et les sigles (NTM, DJ) restent en majuscules."""
+    caps = _field_caps(s)
     out = []
-    for i, w in enumerate(words):
+    for i, w in enumerate(s.split(" ")):
         lw = w.lower()
+        keep = _protected(w, caps)
         if lw in ("feat.", "feat", "ft.", "ft"):
             out.append("feat.")
+        elif keep is not None:
+            out.append(keep)
         elif i > 0 and lw in ("&", "et", "and"):
             out.append(lw)
         else:
@@ -97,12 +160,25 @@ def name_case(s: str) -> str:
 
 
 def sentence_case(s: str) -> str:
-    """PHILOSOPHY RAW -> Philosophy raw (pour les titres : majuscule au premier mot)."""
-    low = s.lower()
-    for i, c in enumerate(low):
-        if c.isalpha():
-            return low[:i] + c.upper() + low[i + 1:]
-    return low
+    """PHILOSOPHY RAW -> Philosophy raw (pour les titres : majuscule au premier mot).
+    Les initiales (D.I.Y.) et les sigles (BBC, NTM) restent en majuscules."""
+    caps = _field_caps(s)
+    out, first_done = [], False
+    for w in s.split(" "):
+        keep = _protected(w, caps)
+        if keep is not None:
+            out.append(keep)
+            first_done = first_done or any(c.isalpha() for c in w)
+            continue
+        low = w.lower()
+        if not first_done:
+            for i, c in enumerate(low):
+                if c.isalpha():
+                    low = low[:i] + c.upper() + low[i + 1:]
+                    first_done = True
+                    break
+        out.append(low)
+    return " ".join(out)
 
 
 def fix_mojibake(s: str) -> str | None:
@@ -120,15 +196,20 @@ def fix_mojibake(s: str) -> str | None:
 
 # ---------------------------------------------------------------- analyse
 
-def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None) -> list[Issue]:
-    """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires."""
+def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None,
+            disabled: set[str] | None = None) -> list[Issue]:
+    """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires ;
+    `disabled` : règles décochées dans l'onglet Règles (noms de RULES)."""
     exceptions = exceptions or set()
+    disabled = disabled or set()
     p0 = performer or ""
     t0 = title or ""
     cur = {"Performer": p0, "Title": t0}
     issues: list[Issue] = []
 
     def add(problem, proposal, note=""):
+        if problem in disabled:
+            return
         proposal = {k: v for k, v in proposal.items() if v is not None and v != cur[k]}
         if proposal or note:
             issues.append(Issue(media_id, problem, dict(cur), proposal, note))
@@ -166,7 +247,7 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
             guest = name_case(guest)
         base_t = t[: mt.start()].strip(" -") if mt else t
         guests = [guest] + ([mt.group(2).strip()] if mt and norm_key(mt.group(2)) != norm_key(guest) else [])
-        add("feat. dans l'interprète", {"Performer": main, "Title": f"{base_t} (feat. {' et '.join(guests)})"})
+        add("feat. dans l'interprète", {"Performer": main, "Title": f"{base_t} (feat. {join_guests(guests)})"})
     elif mt:
         want = f"{t[: mt.start()].strip(' -')} (feat. {mt.group(2).strip()})"
         if want != t:
@@ -192,9 +273,15 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if is_all_caps(t) and t not in exceptions:
         add("Titre en majuscules", {"Title": sentence_case(t)})
 
-    # Titre qui commence par une minuscule
+    # Initiales écrites en minuscules (f.u.y.a -> F.U.Y.A)
+    if (fix_initials(p) != p and p not in exceptions) or (fix_initials(t) != t and t not in exceptions):
+        add("Initiales en minuscules", {"Performer": fix_initials(p) if p not in exceptions else None,
+                                        "Title": fix_initials(t) if t not in exceptions else None})
+
+    # Titre qui commence par une minuscule (sauf s'il commence par des initiales : règle ci-dessus)
     first = next((c for c in t if c.isalpha()), "")
-    if first and first.islower() and not is_all_caps(t) and t not in exceptions:
+    starts_initials = bool(t.split(" ")[0]) and is_initials(_split(t.split(" ")[0])[1])
+    if first and first.islower() and not starts_initials and not is_all_caps(t) and t not in exceptions:
         i = t.index(first)
         add("Minuscule au début du titre", {"Title": t[:i] + first.upper() + t[i + 1:]})
 
@@ -213,7 +300,41 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     return issues
 
 
-def find_duplicates(rows: list[tuple[int, str, str]]) -> list[Issue]:
+# Règles affichées dans l'onglet Règles : (nom du problème, exemple avant, exemple après)
+RULES = [
+    ("Champ vide", "(interprète ou titre vide)", ""),
+    ("Encodage", "La Fine Ã‰quipe", "La Fine Équipe"),
+    ("Tiret bas", "Contact_sports", "Contact sports"),
+    ("Espaces en trop", "Titre  (Live)", "Titre (Live)"),
+    ("Apostrophe courbe", "J’ai faim", "J'ai faim"),
+    ("Apostrophe manquante", "Jai faim", "J'ai faim"),
+    ("feat. dans l'interprète", "Orelsan feat. Stromae / La pluie", "Orelsan / La pluie (feat. Stromae)"),
+    ("Écriture de feat.", "La pluie ft Stromae", "La pluie (feat. Stromae)"),
+    ('Version avec " - "', "Titre - Radio Edit", "Titre (Radio Edit)"),
+    ('" - " dans le titre', "Titre - Suite", "Titre : Suite"),
+    ('" - " dans l\'interprète', "A - B", "A, B"),
+    ('"/" dans le titre', "Titre / Autre", "Titre, Autre"),
+    ('"/" dans l\'interprète', "A/B", "A, B (attention : AC/DC)"),
+    ("Interprète en majuscules", "ABDOULAYE CISSE", "Abdoulaye Cisse"),
+    ("Titre en majuscules", "PHILOSOPHY RAW", "Philosophy raw"),
+    ("Initiales en minuscules", "f.u.y.a", "F.U.Y.A"),
+    ("Minuscule au début du titre", "hidden track !", "Hidden track !"),
+    ("Doublon : graphie différente", "Iggy Pop / Nobody's city", "Iggy Pop / Nobody's City"),
+    ("Doublon : même fiche", "deux fiches identiques", ""),
+]
+RULE_NAMES = [r[0] for r in RULES]
+
+# Toujours appliqué, sans case à cocher
+ALWAYS = [
+    "Initiales toujours en majuscules : F.U.Y.A, I.T., D.I.Y.",
+    "Sigles de 2 à 4 lettres jamais mis en minuscules : NTM, IAM, TTC, BBC "
+    "(dans un champ tout en majuscules : seulement les sigles sans voyelle, comme NTM, DJ, MC)",
+    "Plusieurs invités : (feat. X & Y), (feat. X, Y & Z)",
+    "L'interprète ne contient que l'artiste principal ; les invités vont dans le titre : Titre (feat. X)",
+]
+
+
+def find_duplicates(rows: list[tuple[int, str, str]], disabled: set[str] | None = None) -> list[Issue]:
     """Doublons probables : même interprète et même titre, écrits différemment.
 
     rows : (IMedia, Performer, Title). Propose la graphie la plus fréquente, sinon la plus récente.
@@ -242,4 +363,5 @@ def find_duplicates(rows: list[tuple[int, str, str]]) -> list[Issue]:
         else:
             for mid, p, t in items:
                 issues.append(Issue(mid, "Doublon : même fiche", {"Performer": p, "Title": t}, {}, f"Fiches {ids}"))
-    return issues
+    disabled = disabled or set()
+    return [i for i in issues if i.problem not in disabled]

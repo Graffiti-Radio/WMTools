@@ -60,6 +60,27 @@ def add_exception(value: str):
     _save("graphies-volontaires.json", sorted(e))
 
 
+def remove_exception(value: str):
+    e = exceptions()
+    e.discard(value)
+    _save("graphies-volontaires.json", sorted(e))
+
+
+def disabled_rules() -> set[str]:
+    """Règles décochées dans l'onglet Règles. Par défaut : interprètes en majuscules
+    (convention de la radio tant que le RDS n'affiche pas les accents)."""
+    st = settings()
+    if "regles_desactivees" in st:
+        return set(st["regles_desactivees"])
+    return {"Interprète en majuscules"} if st.get("caps_convention", True) else set()
+
+
+def save_disabled_rules(rules: set[str]):
+    st = settings()
+    st["regles_desactivees"] = sorted(rules)
+    save_settings(st)
+
+
 def settings() -> dict:
     return _load("reglages.json", {"server": r".\SQLEXPRESS"})
 

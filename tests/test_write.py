@@ -46,10 +46,10 @@ class FakeConn:
         pass
 
 
-def make(monkeypatch, server="tcp:192.168.1.11,1433", database="WinMedia", identity=1):
+def make(monkeypatch, server="tcp:192.168.1.11,1433", database="WinMedia", identity=1, writable=True):
     base = {"media": {91: ("A TRIBE CALLED QUEST", "hidden track !", "")}, "journal": [], "identity": identity}
     monkeypatch.setattr(db, "_connect", lambda *a, **k: FakeConn(base))
-    return db.WinMediaDB(server, database), base
+    return db.WinMediaDB(server, database, writable), base
 
 
 def test_ecrit_une_fiche_et_le_journal(monkeypatch):
@@ -70,7 +70,7 @@ def test_refuse_si_la_fiche_a_change(monkeypatch):
 
 
 def test_refuse_sur_la_replique(monkeypatch):
-    w, base = make(monkeypatch, server=r".\SQLEXPRESS")
+    w, base = make(monkeypatch, server=r".\SQLEXPRESS", writable=False)
     assert not w.can_write()
     with pytest.raises(PermissionError):
         w.apply_change(91, {"Performer": "A TRIBE CALLED QUEST", "Title": "hidden track !"}, {"Title": "X"})
@@ -83,3 +83,15 @@ def test_refuse_sur_une_copie(monkeypatch):
 
 def test_apostrophe_doublee():
     assert db._sql_text("L'Orchestre") == "N'L''Orchestre'"
+
+
+def test_serveurs_par_defaut(tmp_path, monkeypatch):
+    from graffiti_biblio import store
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert store.servers() == []                      # nouvelle installation : aucun serveur
+    assert store.disabled_rules() == set()             # charte complète
+    assert store.option("avertir_accents") is False
+    store.save_settings({"server": "PC onair (base de diffusion, à jour)"})  # poste Graffiti Radio
+    assert [s["nom"] for s in store.servers()] == ["PC onair", "PC coor"]
+    assert store.disabled_rules() == {"Interprète en majuscules"}
+    assert store.option("avertir_accents") is True

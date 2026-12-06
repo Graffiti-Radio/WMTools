@@ -41,11 +41,16 @@ Télécharger `WMTools.exe` depuis la page **Releases** et le lancer sur un PC d
 SQL Server de WinMedia. La connexion utilise la session Windows (authentification intégrée) ;
 le pilote ODBC SQL Server de Windows suffit.
 
-Limite de la version actuelle : les serveurs proposés dans la liste et l'autorisation d'écriture sont réglés
-pour l'installation de Graffiti Radio, où l'outil a été développé. Une autre adresse peut être saisie à la main
-(lecture). Un réglage des serveurs, propre à chaque installation, est prévu.
+Au premier lancement, la fenêtre **⚙ Serveurs…** demande de déclarer le ou les SQL Server de WinMedia :
+nom, adresse (ex. `.\SQLEXPRESS`, `NOM-DU-PC\SQLEXPRESS`, `tcp:192.168.1.11,1433`), base, et usage :
+**"Copie ou réplique" (lecture seule, par défaut)** ou **"Base de travail"** (les corrections peuvent y être écrites).
+Les copies datées faites par WinMedia (nom de base terminé par 12 chiffres) restent toujours en lecture seule.
+Avant la première écriture, un avertissement rappelle l'absence de garantie et l'intérêt d'une sauvegarde.
 
-Réglages enregistrés dans `%APPDATA%\WMTools` (sélections, graphies volontaires, règles, historique).
+Dans l'onglet Règles, chaque installation choisit ses règles (par exemple garder ou non les interprètes en majuscules)
+et peut activer un avertissement quand une correction ajoute des accents (utile si le RDS les affiche mal).
+
+Réglages enregistrés dans `%APPDATA%\WMTools` (serveurs, sélections, graphies volontaires, règles, historique).
 
 ## Développement
 

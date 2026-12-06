@@ -13,10 +13,10 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import musicbrainz, rules, stats, store
-from .db import SERVERS, ChangedMeanwhile, WinMediaDB, is_duplicate_error
+from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
@@ -24,6 +24,7 @@ STAT_KEYS = ("titles", "recent", "old", "never", "to_check")
 STAT_FR = {"titles": "Titres", "recent": "Ajoutés depuis moins de 6 mois", "old": "Ajoutés il y a plus de 3 ans",
            "never": "Jamais diffusés", "to_check": "Fiches à vérifier"}
 HAND = "hand2"
+CANCELLED = "\0"  # écriture annulée par l'utilisateur : pas de message
 
 
 def fold(s: str) -> str:
@@ -78,11 +79,12 @@ class App(tk.Tk):
         top = ttk.Frame(self, padding=8)
         top.pack(fill="x")
         ttk.Label(top, text="Serveur").pack(side="left")
-        # liste des serveurs connus ; on peut aussi taper une autre adresse
-        self.server = tk.StringVar(value=store.settings().get("server", next(iter(SERVERS))))
-        box = ttk.Combobox(top, textvariable=self.server, values=list(SERVERS), width=34)
-        box.pack(side="left", padx=(4, 12))
-        box.bind("<<ComboboxSelected>>", lambda _e: (self.base.set(""), self.load_databases()))
+        # serveurs déclarés dans la fenêtre Serveurs ; on peut aussi taper une adresse (lecture seule)
+        self.server = tk.StringVar(value=store.option("dernier_serveur", ""))
+        self.server_box = ttk.Combobox(top, textvariable=self.server, width=30)
+        self.server_box.pack(side="left", padx=(4, 2))
+        self.server_box.bind("<<ComboboxSelected>>", lambda _e: self.server_chosen())
+        ttk.Button(top, text="⚙ Serveurs…", command=self.servers_dialog).pack(side="left", padx=(2, 12))
         ttk.Label(top, text="Base").pack(side="left")
         self.base = ttk.Combobox(top, width=26, state="readonly")
         self.base.pack(side="left", padx=(4, 8))
@@ -100,6 +102,9 @@ class App(tk.Tk):
         self._build_corrections()
         self._build_library()
         self._build_rules()
+        self.refresh_server_list()
+        if not store.servers():  # premier lancement : déclarer au moins un serveur
+            self.after(300, self.servers_dialog)
 
     def _build_categories(self):
         f = ttk.Frame(self.nb, padding=8)
@@ -249,7 +254,7 @@ class App(tk.Tk):
         self.apply_btn = ttk.Button(side, text="Appliquer les lignes cochées", command=self.apply_changes)
         self.apply_btn.pack(fill="x", pady=3)
         ttk.Button(side, text="Historique / Annuler", command=self.show_history).pack(fill="x", pady=3)
-        self.write_note = ttk.Label(side, text="Corrections écrites seulement\nsur PC onair, base WinMedia.",
+        self.write_note = ttk.Label(side, text="Corrections écrites seulement\nsur un serveur \"Base de travail\"\n(bouton ⚙ Serveurs…).",
                                     foreground="#666", justify="left")
         self.write_note.pack(pady=(12, 0), anchor="w")
 
@@ -318,10 +323,11 @@ class App(tk.Tk):
             ttk.Checkbutton(box, text=name, variable=v, command=self.save_rules).grid(row=r, column=0, sticky="w")
             ex = f"{before}  →  {after}" if after else before
             ttk.Label(box, text=ex, foreground="#666").grid(row=r, column=1, sticky="w", padx=(20, 0))
-        ttk.Label(box, text="\"Interprète en majuscules\" reste décochée tant que le RDS n'affiche pas\n"
-                            "correctement les accents (convention de la radio).",
-                  foreground="#c05a00", justify="left").grid(row=len(rules.RULES), column=0, columnspan=2, sticky="w",
-                                                            pady=(6, 0))
+        self.warn_accents = tk.BooleanVar(value=bool(store.option("avertir_accents")))
+        ttk.Checkbutton(box, text="Prévenir quand une correction ajoute des accents (si le RDS les affiche mal)",
+                        variable=self.warn_accents,
+                        command=lambda: store.set_option("avertir_accents", self.warn_accents.get())
+                        ).grid(row=len(rules.RULES), column=0, columnspan=2, sticky="w", pady=(8, 0))
         always = ttk.LabelFrame(right, text="Toujours respecté (pas de case)", padding=8)
         always.pack(fill="x")
         for line in rules.ALWAYS:
@@ -368,9 +374,28 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ connexion
 
+    def server_conf(self) -> dict | None:
+        """Le serveur déclaré choisi dans la liste (None si une adresse est tapée à la main)."""
+        name = self.server.get().strip()
+        return next((s for s in store.servers() if s["nom"] == name), None)
+
     def server_address(self) -> str:
-        value = self.server.get().strip()
-        return SERVERS.get(value, value)
+        conf = self.server_conf()
+        return conf["adresse"] if conf else self.server.get().strip()
+
+    def refresh_server_list(self):
+        lst = store.servers()
+        self.server_box["values"] = [s["nom"] for s in lst]
+        if lst and not self.server_conf():
+            self.server.set(lst[0]["nom"])
+        conf = self.server_conf()
+        if conf and not self.base.get():
+            self.base.set(conf.get("base", ""))
+
+    def server_chosen(self):
+        conf = self.server_conf()
+        self.base.set(conf.get("base", "") if conf else "")
+        self.load_databases()
 
     def load_databases(self):
         try:
@@ -387,24 +412,24 @@ class App(tk.Tk):
         try:
             if self.db:
                 self.db.close()
-            self.db = WinMediaDB(self.server_address(), self.base.get())
+            conf = self.server_conf()
+            writable = bool(conf and conf.get("ecriture") and self.base.get() == conf.get("base"))
+            self.db = WinMediaDB(self.server_address(), self.base.get(), writable)
             self.categories = self.db.categories()
             self.counts = self.db.category_counts()
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP_TITLE, f"Connexion impossible :\n{e}")
             return
-        st = store.settings()
-        st["server"] = self.server.get().strip()
-        store.save_settings(st)
-        if self.base.get() != "WinMedia":
+        store.set_option("dernier_serveur", self.server.get().strip())
+        if DATED_COPY.search(self.base.get()):
             copy = " (copie datée)"
-        elif self.server_address() == r".\SQLEXPRESS":
-            copy = " (réplique de la nuit)"
+        elif self.db.can_write():
+            copy = " (base de travail)"
         else:
-            copy = " (base de diffusion)"
+            copy = " (lecture seule)"
         self.status.config(text=f"Connecté à {self.base.get()}{copy}", foreground="#1b6e3c")
         if self.db.can_write():
-            self.mode.config(text="Écriture possible : base de diffusion (PC onair)", foreground="#c05a00")
+            self.mode.config(text=f"Écriture possible : {self.server.get().strip()}", foreground="#c05a00")
         else:
             self.mode.config(text="Lecture seule : rien n'est modifié dans WinMedia", foreground="#1b6e3c")
         self.fill_categories()
@@ -873,7 +898,8 @@ class App(tk.Tk):
                 return
             why = self._cannot_write()
             if why:
-                messagebox.showinfo(APP_TITLE, why, parent=win)
+                if why != CANCELLED:
+                    messagebox.showinfo(APP_TITLE, why, parent=win)
                 return
             ok, msg, dup = self._write_fiche(i.media_id, dict(i.current), new)
             if dup:
@@ -981,12 +1007,181 @@ class App(tk.Tk):
     def _cannot_write(self) -> str | None:
         """Pourquoi on ne peut pas écrire (message à afficher), ou None si c'est possible."""
         if not self.db:
-            return "Connecte-toi d'abord : serveur \"PC onair\", base WinMedia, puis \"Se connecter\"."
+            return "Connecte-toi d'abord : choisis un serveur \"Base de travail\", puis \"Se connecter\"."
         if not self.db.can_write():
-            return ("Tu es connecté à une copie (réplique du PC coor ou copie datée) : les corrections n'y servent à rien.\n\n"
-                    "Choisis le serveur \"PC onair (base de diffusion, à jour)\", la base WinMedia, puis \"Se connecter\". "
+            return ("Ce serveur est en lecture seule (copie, réplique ou adresse tapée à la main) : "
+                    "les corrections ne peuvent pas y être écrites.\n\n"
+                    "Choisis un serveur déclaré \"Base de travail\" (bouton ⚙ Serveurs…), puis \"Se connecter\". "
                     "Tes lignes cochées seront gardées.")
+        if not store.option("avertissement_ecriture_vu", False) and not self._first_write_warning():
+            return CANCELLED
         return None
+
+    def _first_write_warning(self) -> bool:
+        """Avertissement avant la première écriture sur ce poste."""
+        win = tk.Toplevel(self)
+        win.title("Avant d'écrire dans WinMedia")
+        win.transient(self)
+        win.grab_set()
+        ttk.Label(win, text="Avant d'écrire dans la base WinMedia", font=("Segoe UI", 11, "bold")
+                  ).pack(anchor="w", padx=14, pady=(14, 6))
+        ttk.Label(win, wraplength=560, justify="left", text=(
+            "WMTools est un outil libre et non officiel, fourni sans aucune garantie (licence GPL-3.0). "
+            "Ses auteurs ne peuvent en aucun cas être tenus pour responsables d'un dommage lié à son utilisation.\n\n"
+            "As-tu une sauvegarde récente de la base WinMedia ? Commence par quelques fiches sans enjeu "
+            "et vérifie le résultat dans WinMedia.")).pack(anchor="w", padx=14)
+        again = tk.BooleanVar(value=False)
+        ttk.Checkbutton(win, text="Ne plus afficher ce message sur ce poste", variable=again
+                        ).pack(anchor="w", padx=14, pady=(10, 0))
+        answer = {"ok": False}
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=14, pady=14)
+
+        def ok():
+            answer["ok"] = True
+            if again.get():
+                store.set_option("avertissement_ecriture_vu", True)
+            win.destroy()
+        ttk.Button(bar, text="J'ai compris, écrire", command=ok).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=6)
+        self.wait_window(win)
+        return answer["ok"]
+
+    # ------------------------------------------------------------ serveurs
+
+    def servers_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("Serveurs WinMedia")
+        win.transient(self)
+        win.grab_set()
+        ttk.Label(win, text="Serveurs SQL Server de WinMedia. Les corrections ne peuvent être écrites que sur un serveur "
+                            "déclaré \"Base de travail\" ; les copies et répliques restent en lecture seule.",
+                  wraplength=700, justify="left").pack(anchor="w", padx=12, pady=(12, 6))
+        cols = ("nom", "adresse", "base", "usage")
+        tree = ttk.Treeview(win, columns=cols, show="headings", height=6, selectmode="browse")
+        for c, h, w in (("nom", "Nom", 150), ("adresse", "Adresse", 220), ("base", "Base", 120),
+                        ("usage", "Usage", 220)):
+            tree.heading(c, text=h)
+            tree.column(c, width=w)
+        tree.pack(fill="both", expand=True, padx=12)
+
+        def fill():
+            tree.delete(*tree.get_children())
+            for k, sv in enumerate(store.servers()):
+                tree.insert("", "end", iid=str(k), values=(sv["nom"], sv["adresse"], sv["base"],
+                            "Base de travail (écriture)" if sv.get("ecriture") else "Copie (lecture seule)"))
+
+        def edit(index=None):
+            lst = store.servers()
+            res = self.server_form(win, lst[index] if index is not None else None,
+                                   [s["nom"] for k, s in enumerate(lst) if k != index])
+            if res is None:
+                return
+            if index is None:
+                lst.append(res)
+            else:
+                lst[index] = res
+            store.save_servers(lst)
+            fill()
+            self.refresh_server_list()
+
+        def modify():
+            sel = tree.selection()
+            if sel:
+                edit(int(sel[0]))
+            else:
+                messagebox.showinfo(APP_TITLE, "Sélectionne un serveur.", parent=win)
+
+        def delete():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showinfo(APP_TITLE, "Sélectionne un serveur.", parent=win)
+                return
+            lst = store.servers()
+            sv = lst[int(sel[0])]
+            if messagebox.askyesno(APP_TITLE, f"Supprimer le serveur \"{sv['nom']}\" de la liste ?\n"
+                                              "(Rien n'est supprimé dans WinMedia.)", parent=win):
+                del lst[int(sel[0])]
+                store.save_servers(lst)
+                fill()
+                self.refresh_server_list()
+
+        tree.bind("<Double-1>", lambda e: modify())
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=12, pady=12)
+        ttk.Button(bar, text="Ajouter", command=edit).pack(side="left")
+        ttk.Button(bar, text="Modifier", command=modify).pack(side="left", padx=6)
+        ttk.Button(bar, text="Supprimer", command=delete).pack(side="left")
+        ttk.Button(bar, text="Fermer", command=win.destroy).pack(side="right")
+        fill()
+        if not store.servers():
+            win.after(200, edit)
+
+    def server_form(self, parent, sv: dict | None, other_names: list[str]) -> dict | None:
+        win = tk.Toplevel(parent)
+        win.title("Modifier un serveur" if sv else "Ajouter un serveur")
+        win.transient(parent)
+        win.grab_set()
+        sv = sv or {"nom": "", "adresse": r".\SQLEXPRESS", "base": "WinMedia", "ecriture": False}
+        name = tk.StringVar(value=sv["nom"])
+        addr = tk.StringVar(value=sv["adresse"])
+        usage = tk.StringVar(value="travail" if sv.get("ecriture") else "copie")
+        ttk.Label(win, text="Nom").grid(row=0, column=0, sticky="w", padx=12, pady=(12, 4))
+        ttk.Entry(win, textvariable=name, width=40).grid(row=0, column=1, columnspan=2, sticky="w", pady=(12, 4))
+        ttk.Label(win, text="Adresse").grid(row=1, column=0, sticky="w", padx=12, pady=4)
+        ttk.Entry(win, textvariable=addr, width=40).grid(row=1, column=1, columnspan=2, sticky="w", pady=4)
+        ttk.Label(win, text="ex. .\\SQLEXPRESS, NOM-DU-PC\\SQLEXPRESS, tcp:192.168.1.11,1433", foreground="#666"
+                  ).grid(row=2, column=1, columnspan=2, sticky="w")
+        test_info = ttk.Label(win, text="", foreground="#666")
+        base = ttk.Combobox(win, width=30, values=[sv["base"]] if sv["base"] else [])
+        base.set(sv["base"])
+
+        def test():
+            test_info.config(text="Connexion...", foreground="#666")
+            win.update_idletasks()
+            try:
+                names = WinMediaDB.list_databases(addr.get().strip())
+            except Exception as e:  # noqa: BLE001
+                test_info.config(text=f"Échec : {str(e)[:120]}", foreground="#b00020")
+                return
+            base["values"] = names
+            if names and base.get() not in names:
+                base.set(names[0])
+            test_info.config(text=f"Connexion réussie, {len(names)} base(s) trouvée(s).", foreground="#1b6e3c")
+
+        ttk.Button(win, text="Tester la connexion", command=test).grid(row=3, column=1, sticky="w", pady=6)
+        test_info.grid(row=3, column=2, sticky="w", padx=6)
+        ttk.Label(win, text="Base").grid(row=4, column=0, sticky="w", padx=12, pady=4)
+        base.grid(row=4, column=1, columnspan=2, sticky="w", pady=4)
+        ttk.Label(win, text="Usage").grid(row=5, column=0, sticky="nw", padx=12, pady=4)
+        ttk.Radiobutton(win, text="Copie ou réplique : lecture seule", value="copie", variable=usage
+                        ).grid(row=5, column=1, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Radiobutton(win, text="Base de travail : les corrections peuvent y être écrites", value="travail",
+                        variable=usage).grid(row=6, column=1, columnspan=2, sticky="w")
+        result = {}
+
+        def save():
+            n, a, b = name.get().strip(), addr.get().strip(), base.get().strip()
+            if not n or not a or not b:
+                messagebox.showinfo(APP_TITLE, "Renseigne le nom, l'adresse et la base.", parent=win)
+                return
+            if n in other_names:
+                messagebox.showinfo(APP_TITLE, "Un autre serveur porte déjà ce nom.", parent=win)
+                return
+            if usage.get() == "travail" and DATED_COPY.search(b):
+                messagebox.showinfo(APP_TITLE, "Cette base est une copie datée : elle reste en lecture seule.",
+                                    parent=win)
+                usage.set("copie")
+                return
+            result.update(nom=n, adresse=a, base=b, ecriture=usage.get() == "travail")
+            win.destroy()
+
+        bar = ttk.Frame(win)
+        bar.grid(row=7, column=0, columnspan=3, sticky="we", padx=12, pady=12)
+        ttk.Button(bar, text="Enregistrer", command=save).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=6)
+        self.wait_window(win)
+        return result or None
 
     def _write_fiche(self, mid: int, current: dict, new: dict) -> tuple[bool, str, list | None]:
         """Écrit une fiche dans WinMedia, la note dans l'historique et retire ses remarques de la liste.
@@ -1017,7 +1212,8 @@ class App(tk.Tk):
     def apply_changes(self):
         why = self._cannot_write()
         if why:
-            messagebox.showinfo(APP_TITLE, why)
+            if why != CANCELLED:
+                messagebox.showinfo(APP_TITLE, why)
             return
         # une fiche peut avoir plusieurs remarques : on fusionne les propositions sélectionnées
         changes: dict[int, dict] = {}
@@ -1104,7 +1300,7 @@ class App(tk.Tk):
         win.title("Appliquer dans WinMedia")
         win.transient(self)
         win.grab_set()
-        ttk.Label(win, text=f"Appliquer {len(changes)} correction(s) dans WinMedia (PC onair)",
+        ttk.Label(win, text=f"Appliquer {len(changes)} correction(s) dans WinMedia ({self.server.get().strip()})",
                   font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(12, 6))
         box = tk.Text(win, width=100, height=min(24, 4 + 3 * len(changes)), wrap="none")
         accents = False
@@ -1118,7 +1314,7 @@ class App(tk.Tk):
         box.pack(fill="both", expand=True, padx=12)
         ttk.Label(win, text="Seules ces fiches sont modifiées (pas les doublons). L'historique permet d'annuler.",
                   foreground="#666").pack(anchor="w", padx=12, pady=(6, 0))
-        if accents:
+        if accents and store.option("avertir_accents"):
             ttk.Label(win, text="Attention : des accents ou caractères spéciaux sont ajoutés. Ils peuvent mal "
                                 "s'afficher sur le RDS tant que l'encodage n'est pas réglé.",
                       foreground="#c05a00", wraplength=700).pack(anchor="w", padx=12, pady=(4, 0))
@@ -1161,7 +1357,8 @@ class App(tk.Tk):
                 messagebox.showinfo(APP_TITLE, "Cette modification est déjà annulée.", parent=win)
                 return
             if not self.db or not self.db.can_write() or self.db.server != e["serveur"]:
-                messagebox.showinfo(APP_TITLE, "Connectez-vous à PC onair, base WinMedia, pour annuler.", parent=win)
+                messagebox.showinfo(APP_TITLE, "Connecte-toi au serveur \"Base de travail\" où la correction a été "
+                                               "écrite pour l'annuler.", parent=win)
                 return
             if not messagebox.askyesno(APP_TITLE, f"Remettre la fiche {e['fiche']} comme avant ?\n\n"
                                        f"{fmt_pair(e['apres'])}\n→ {fmt_pair(e['avant'])}", parent=win):

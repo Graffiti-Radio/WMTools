@@ -5,6 +5,8 @@ WinMediaDB.apply_change (version 2), sur la base de travail du PC onair uniqueme
 """
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,10 +22,8 @@ except ImportError:  # tests hors Windows
 CURRENT = "Ending > GETDATE()"
 
 # Serveurs connus de Graffiti Radio
-SERVERS = {
-    "PC onair (base de diffusion, à jour)": "tcp:192.168.1.11,1433",
-    "PC coor (réplique de la nuit)": r".\SQLEXPRESS",
-}
+# Copies datées faites par WinMedia (ex. WinMedia261204023000) : jamais d'écriture
+DATED_COPY = re.compile(r"\d{12}$")
 
 
 @dataclass
@@ -83,10 +83,12 @@ def _connect(server: str, database: str, readonly: bool):
 
 
 class WinMediaDB:
-    def __init__(self, server: str = r".\SQLEXPRESS", database: str = "WinMedia"):
+    def __init__(self, server: str = r".\SQLEXPRESS", database: str = "WinMedia", writable: bool = False):
+        """writable : le serveur est déclaré "base de travail" dans la fenêtre Serveurs."""
         self.conn = _connect(server, database, readonly=True)
         self.server = server
         self.database = database
+        self.writable = writable
 
     @staticmethod
     def list_databases(server: str = r".\SQLEXPRESS") -> list[str]:
@@ -155,8 +157,8 @@ class WinMediaDB:
     # ------------------------------------------------------------ écriture (version 2)
 
     def can_write(self) -> bool:
-        """Écriture permise seulement sur la base de travail du PC onair (jamais sur une réplique ou une copie)."""
-        return self.server == SERVERS["PC onair (base de diffusion, à jour)"] and self.database == "WinMedia"
+        """Écriture permise seulement sur un serveur déclaré "base de travail", jamais sur une copie datée."""
+        return self.writable and not DATED_COPY.search(self.database)
 
     def apply_change(self, media_id: int, expected: dict, new: dict) -> dict:
         """Change l'interprète et/ou le titre d'UNE fiche, comme le fait WinMedia :
@@ -167,7 +169,7 @@ class WinMediaDB:
         Retourne la fiche telle qu'elle était juste avant (Performer, Title, Version).
         """
         if not self.can_write():
-            raise PermissionError("Écriture refusée : seulement sur PC onair, base WinMedia.")
+            raise PermissionError("Écriture refusée : seulement sur un serveur déclaré \"base de travail\".")
         conn = _connect(self.server, self.database, readonly=False)
         try:
             cur = conn.cursor()

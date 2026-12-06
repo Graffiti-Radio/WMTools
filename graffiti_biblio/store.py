@@ -66,13 +66,53 @@ def remove_exception(value: str):
     _save("graphies-volontaires.json", sorted(e))
 
 
+GRAFFITI_SERVERS = [  # installation d'origine (reprise pour les postes déjà utilisés)
+    {"nom": "PC onair", "adresse": "tcp:192.168.1.11,1433", "base": "WinMedia", "ecriture": True},
+    {"nom": "PC coor", "adresse": r".\SQLEXPRESS", "base": "WinMedia", "ecriture": False},
+]
+
+
+def _legacy(st: dict) -> bool:
+    """Poste qui utilisait déjà l'outil (Graffiti Bibliothèque ou WMTools avant la 2.4.0)."""
+    return "server" in st or "caps_convention" in st or "regles_desactivees" in st
+
+
+def servers() -> list[dict]:
+    """Serveurs déclarés : nom, adresse, base, ecriture (base de travail)."""
+    st = settings()
+    if "serveurs" in st:
+        return st["serveurs"]
+    return [dict(s) for s in GRAFFITI_SERVERS] if _legacy(st) else []
+
+
+def save_servers(lst: list[dict]):
+    st = settings()
+    st["serveurs"] = lst
+    save_settings(st)
+
+
 def disabled_rules() -> set[str]:
-    """Règles décochées dans l'onglet Règles. Par défaut : interprètes en majuscules
-    (convention de la radio tant que le RDS n'affiche pas les accents)."""
+    """Règles décochées dans l'onglet Règles. Par défaut aucune, sauf sur les postes de Graffiti Radio
+    (convention : interprètes en majuscules tant que le RDS n'affiche pas les accents)."""
     st = settings()
     if "regles_desactivees" in st:
         return set(st["regles_desactivees"])
-    return {"Interprète en majuscules"} if st.get("caps_convention", True) else set()
+    return {"Interprète en majuscules"} if st.get("caps_convention", _legacy(st)) else set()
+
+
+def option(name: str, default=None):
+    st = settings()
+    if name in st:
+        return st[name]
+    if name == "avertir_accents":  # utile si le RDS affiche mal les accents (cas de Graffiti Radio)
+        return _legacy(st)
+    return default
+
+
+def set_option(name: str, value):
+    st = settings()
+    st[name] = value
+    save_settings(st)
 
 
 def save_disabled_rules(rules: set[str]):
@@ -82,7 +122,7 @@ def save_disabled_rules(rules: set[str]):
 
 
 def settings() -> dict:
-    return _load("reglages.json", {"server": r".\SQLEXPRESS"})
+    return _load("reglages.json", {})
 
 
 def save_settings(d: dict):

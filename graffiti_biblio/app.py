@@ -1,4 +1,8 @@
-"""WMTools (WinMedia Tools, anciennement Graffiti Bibliothèque) : analyse et corrections de la bibliothèque WinMedia."""
+"""WMTools (WinMedia Tools, anciennement Graffiti Bibliothèque) : analyse et corrections de la bibliothèque WinMedia.
+
+Copyright (C) 2026 Lyonel Bernard et les contributeurs de WMTools.
+Logiciel libre sous licence GNU GPL version 3 (voir LICENSE), fourni sans aucune garantie.
+"""
 from __future__ import annotations
 
 import csv

@@ -51,9 +51,18 @@ Réglages enregistrés dans `%APPDATA%\WMTools` (sélections, graphies volontair
 
 Python 3, Tkinter, pyodbc. L'exécutable est compilé par GitHub Actions (PyInstaller). Tests : `pytest tests`.
 
+## Licence
+
+Copyright © 2026 Lyonel Bernard et les contributeurs de WMTools.
+
+WMTools est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la
+**GNU General Public License version 3** (GPL-3.0), telle que publiée par la Free Software Foundation.
+Toute version modifiée et redistribuée doit rester sous cette même licence, avec son code source.
+Le texte complet est dans le fichier [LICENSE](LICENSE).
+
 ## Avertissement et limitation de responsabilité
 
-WMTools est fourni **"tel quel", sans aucune garantie**, expresse ou implicite, notamment de bon fonctionnement,
+Conformément aux articles 15 et 16 de la GPL-3.0, WMTools est fourni **"tel quel", sans aucune garantie**, expresse ou implicite, notamment de bon fonctionnement,
 d'adéquation à un usage particulier ou d'absence d'erreur.
 
 L'utilisateur est seul responsable de l'usage qu'il fait de l'outil, des corrections qu'il valide et des

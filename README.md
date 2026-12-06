@@ -1,36 +1,66 @@
 # WMTools (WinMedia Tools)
 
-Outil Windows d'analyse et de correction de la bibliothèque WinMedia de Graffiti Radio
-(anciennement Graffiti Bibliothèque ; les réglages de `%APPDATA%\GraffitiBibliotheque` sont repris au premier lancement).
+Outil libre pour Windows qui analyse et corrige la bibliothèque musicale d'une installation **WinMedia**
+(logiciel d'automation radio) : statistiques, graphie des titres et des interprètes, doublons.
 
-Utilisation : cocher des catégories puis "Analyser" ; dans Statistiques, cliquer sur un chiffre pour voir les titres ;
-dans Corrections, double-cliquer sur une ligne pour la corriger ("Corriger dans WinMedia" ou "Garder pour plus tard") ;
-cliquer sur un titre de colonne pour trier ; "Cocher toute la liste" coche les lignes affichées.
-Onglet Règles : activer ou désactiver chaque règle, voir les règles toujours appliquées, gérer les graphies volontaires.
-Un doublon (nom déjà porté par une autre fiche, refusé par WinMedia) est expliqué dans une fenêtre dédiée.
+> **Outil non officiel.** WMTools n'est ni développé, ni validé, ni soutenu par l'éditeur de WinMedia.
+> WinMedia est une marque de son éditeur. WMTools lit la base SQL Server de WinMedia et peut, si vous
+> le décidez, y écrire des corrections : utilisez-le en connaissance de cause (voir l'avertissement en bas de page).
 
-Version 2 : l'outil peut **écrire les corrections validées** dans WinMedia, une fiche à la fois
-(jamais les doublons), uniquement sur la base de travail du PC onair. Chaque écriture fait comme WinMedia :
-interprète et/ou titre dans `Media`, `Modify` en heure UTC, une ligne dans `Journal`.
-Juste avant d'écrire, l'outil relit la fiche : si elle a changé entre-temps, il ne touche à rien.
-Les lignes à écrire se cochent dans la colonne ✓ (une proposition modifiée est cochée automatiquement, en vert) ; les coches sont gardées entre deux sessions (`a-appliquer.json`).
-Historique et annulation dans l'outil (`%APPDATA%\WMTools\historique.json`).
-La table `Artist` ("Artiste associé") n'est jamais modifiée. Sur la réplique du PC coor et les copies datées : lecture seule.
+## Ce que fait WMTools
 
-- Choix d'une ou plusieurs catégories, sélections enregistrées (une par animateur·rice par exemple).
-- Statistiques : titres par catégorie, ajoutés depuis moins de 6 mois, il y a plus de 3 ans, jamais diffusés, fiches à vérifier.
-- Recherche dans les catégories et dans les corrections ; bouton "Toute la bibliothèque" (toutes les catégories musicales).
-- Onglet Bibliothèque : toutes les fiches analysées (interprète, titre, catégories, date d'ajout, dernière diffusion, nombre de diffusions), recherche, tri, export.
-- Corrections proposées selon la charte d'écriture (majuscules, " - ", "/", feat., tirets bas, encodage, apostrophes, doublons), graphie officielle via MusicBrainz, export en tableur.
+- **Catégories** : choix d'une ou plusieurs catégories, sélections enregistrées, bouton "Toute la bibliothèque".
+- **Statistiques** : titres par catégorie, ajoutés depuis moins de 6 mois, il y a plus de 3 ans, jamais diffusés,
+  fiches à vérifier. Chaque chiffre est cliquable et affiche les titres concernés.
+- **Bibliothèque** : toutes les fiches analysées (interprète, titre, catégories, date d'ajout, dernière diffusion,
+  nombre de diffusions), recherche, tri, export en tableur.
+- **Corrections** : propositions selon une charte d'écriture (majuscules, initiales et sigles, " - ", "/",
+  feat., tirets bas, encodage, apostrophes, doublons), graphie officielle via MusicBrainz, export en tableur.
+  Double-clic sur une ligne pour la corriger, ou coche de plusieurs lignes et écriture en série.
+- **Règles** : chaque règle s'active ou se désactive ; graphies volontaires (jamais signalées) consultables.
 
-## Utilisation
+## Écriture dans WinMedia
 
-Télécharger `WMTools.exe` (page Releases) et le lancer sur un PC du réseau de la radio. La connexion utilise la session Windows.
+WMTools peut écrire les corrections **validées une par une** par l'utilisateur :
 
-Serveurs proposés :
-- **PC onair** (`tcp:192.168.1.11,1433`) : la base de travail partagée par tous les postes WinMedia, à jour.
-- **PC coor** (`.\SQLEXPRESS`) : réplique recréée chaque nuit à 2h30, avec des copies datées (`WinMedia2612...`).
+- une fiche à la fois, jamais ses doublons ;
+- comme le fait WinMedia : interprète et/ou titre dans `Media`, `Modify` en heure UTC, une ligne dans `Journal` ;
+- juste avant d'écrire, la fiche est relue : si elle a changé entre-temps, rien n'est écrit ;
+- un nom déjà porté par une autre fiche (refusé par WinMedia) est expliqué dans une fenêtre "Doublon" ;
+- historique et annulation dans l'outil (`%APPDATA%\WMTools\historique.json`) ;
+- la table `Artist` ("Artiste associé") n'est jamais modifiée.
 
-Seules les appartenances en cours sont prises en compte : WinMedia garde les anciennes dans `Belong` avec une date de fin (`Ending`).
+Sur une copie ou une réplique de la base, l'outil reste en lecture seule.
 
-Réglages enregistrés dans `%APPDATA%\WMTools` (sélections, graphies volontaires).
+**Avant d'écrire dans une base en production, faites une sauvegarde de la base WinMedia** et testez d'abord
+sur quelques fiches sans enjeu.
+
+## Installation
+
+Télécharger `WMTools.exe` depuis la page **Releases** et le lancer sur un PC du réseau qui accède au
+SQL Server de WinMedia. La connexion utilise la session Windows (authentification intégrée) ;
+le pilote ODBC SQL Server de Windows suffit.
+
+Limite de la version actuelle : les serveurs proposés dans la liste et l'autorisation d'écriture sont réglés
+pour l'installation de Graffiti Radio, où l'outil a été développé. Une autre adresse peut être saisie à la main
+(lecture). Un réglage des serveurs, propre à chaque installation, est prévu.
+
+Réglages enregistrés dans `%APPDATA%\WMTools` (sélections, graphies volontaires, règles, historique).
+
+## Développement
+
+Python 3, Tkinter, pyodbc. L'exécutable est compilé par GitHub Actions (PyInstaller). Tests : `pytest tests`.
+
+## Avertissement et limitation de responsabilité
+
+WMTools est fourni **"tel quel", sans aucune garantie**, expresse ou implicite, notamment de bon fonctionnement,
+d'adéquation à un usage particulier ou d'absence d'erreur.
+
+L'utilisateur est seul responsable de l'usage qu'il fait de l'outil, des corrections qu'il valide et des
+sauvegardes de ses données. **En aucun cas les auteurs et contributeurs de WMTools ne pourront être tenus
+pour responsables** d'un dommage direct ou indirect, quel qu'il soit, résultant de son utilisation ou de
+l'impossibilité de l'utiliser : perte ou altération de données, interruption de diffusion, dysfonctionnement
+de WinMedia ou de tout autre logiciel, perte d'exploitation.
+
+L'utilisation de WMTools peut ne pas être prévue par votre contrat avec l'éditeur de WinMedia : renseignez-vous
+avant de modifier votre base.

@@ -3,6 +3,7 @@ name: Construire l'exe Windows
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]  # une modification de la documentation ne recompile pas l'exe
   workflow_dispatch:
 
 permissions:
@@ -34,4 +35,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(python -c "import re; print(re.search(r'VERSION = \"(.+?)\"', open('graffiti_biblio/app.py', encoding='utf-8').read()).group(1))")"
-          gh release create "$tag" dist/WMTools.exe --title "WMTools $tag" --notes "WMTools (WinMedia Tools), anciennement Graffiti Bibliothèque : statistiques, bibliothèque, corrections écrites dans WinMedia (PC onair, une fiche à la fois, historique et annulation), MusicBrainz, export."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "La Release $tag existe déjà : changer VERSION dans app.py pour publier une nouvelle version."
+            exit 0
+          fi
+          gh release create "$tag" dist/WMTools.exe --title "WMTools $tag" --notes "WMTools (WinMedia Tools) : statistiques, bibliothèque, corrections écrites dans WinMedia (une fiche à la fois, historique et annulation), MusicBrainz, export. Outil non officiel, fourni sans aucune garantie : voir l'avertissement du README."

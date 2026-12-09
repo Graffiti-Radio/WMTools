@@ -150,3 +150,28 @@ def test_version_limitee_par_la_base():
                                                           rds_limit=30, version_max=20)}
     assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter", "Version": "feat. Peaches"}
     assert 'version "Weird Science Remix" retirée' in r["Trop long pour le RDS"][1]
+
+
+def test_sous_titre_dans_la_version():
+    r = {i.problem: (i.proposal, i.note) for i in analyze(
+        1, "Hardwell Vs Chemical Brothers", "Hey Boy Display Girl (Mind Electric Mashup)", rds_limit=62, version_max=25)}
+    assert r["Trop long pour le RDS"][0] == {"Title": "Hey Boy Display Girl", "Version": "Mind Electric Mashup"}
+    r = {i.problem: (i.proposal, i.note) for i in analyze(
+        1, "MATTHEW DEAR", "In The Middle (I Met You There) (feat. Jonny Pierce)", rds_limit=40, version_max=25)}
+    # le feat. prend le champ Version : le sous-titre reste
+    assert r["Trop long pour le RDS"][0] == {"Title": "In The Middle (I Met You There)", "Version": "feat. Jonny Pierce"}
+    r = {i.problem: (i.proposal, i.note) for i in analyze(
+        1, "BJORK", "Who Is It (Carry My Joy On The Left, Carry My Pain On The Right)", rds_limit=62, version_max=25)}
+    assert r["Trop long pour le RDS"][0] == {} and "à la main" in r["Trop long pour le RDS"][1]
+    r = {i.problem: (i.proposal, i.note) for i in analyze(
+        1, "Artarpop 73 & Le Collectif Le Temps Des Cerises", "Attention (Lecture)", rds_limit=50, version_max=25)}
+    assert r["Trop long pour le RDS"][0] == {"Title": "Attention", "Version": "Lecture"}
+
+
+def test_fiche_mal_remplie():
+    r = full("SWV Right Here instrumental.mp3", "SWV Right Here instrumental.mp3")
+    assert r["Fiche mal remplie"][0] == {"Performer": "SWV Right Here instrumental", "Title": "SWV Right Here instrumental"}
+    assert "nom de fichier" in r["Fiche mal remplie"][1] and "identique" in r["Fiche mal remplie"][1]
+    r = full("Unknown Artist", "Track 05")
+    assert r["Fiche mal remplie"][0] == {} and "nom générique" in r["Fiche mal remplie"][1]
+    assert "Fiche mal remplie" not in full("Iggy Pop", "The Passenger")

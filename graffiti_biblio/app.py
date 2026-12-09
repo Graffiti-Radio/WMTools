@@ -16,7 +16,7 @@ from . import musicbrainz, rules, stats, store
 from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.6.1"
+VERSION = "2.7.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre", "Version": "Version"}
@@ -1021,7 +1021,7 @@ class App(tk.Tk):
             i = self.issues[n]
             if "Title" in i.proposal or "titre" in i.problem.lower():
                 values.add(i.current["Title"])
-            if "Performer" in i.proposal or "interprète" in i.problem.lower():
+            if "Performer" in i.proposal or "interprète" in i.problem.lower() or i.problem == "Fiche mal remplie":
                 values.add(i.current["Performer"])
         if not values or not messagebox.askyesno(APP_TITLE, "Ces graphies sont volontaires et ne seront plus signalées :\n\n"
                                                  + "\n".join(sorted(values))):

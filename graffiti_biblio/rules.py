@@ -32,12 +32,18 @@ SMALL_WORDS = {
 
 VERSION_WORDS = re.compile(
     r"\b(edit|mix|remix|rmx|version|live|remaster(ed)?|extended|radio|original|acoustic|"
-    r"instrumental|dub|club|intro|outro|reprise|cover|session|demo|single|album|clean|explicit)\b",
+    r"instrumental|dub|club|intro|outro|reprise|cover|session|demo|single|album|clean|explicit|"
+    r"mashup|bootleg|rework|vip|flip|refix|klash|medley)\b",
     re.IGNORECASE,
 )
 
 # "feat. X", "ft X", "featuring X", "(feat X)" jusqu'à la fin du champ
 FEAT_RE = re.compile(r"\s*[\(\[]?\s*\b(feat\.?|ft\.?|featuring)\s+([^\)\]]+?)\s*[\)\]]?\s*$", re.IGNORECASE)
+
+# Fiche mal remplie : nom de fichier ou nom générique à la place de l'interprète ou du titre
+FILE_EXT_RE = re.compile(r"\.(mp3|wav|flac|ogg|m4a|aac|wma|aiff?|mp2|sam)\s*$", re.IGNORECASE)
+GENERIC_RE = re.compile(r"^\s*((track|piste|plage)\s*\d+|unknown( artist)?|artiste inconnu|inconnu|sans titre|untitled|"
+                        r"no title)\s*$", re.IGNORECASE)
 
 # Contractions françaises sans apostrophe, fréquentes dans les fiches
 CONTRACTIONS = {
@@ -337,6 +343,19 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
         add("Champ vide", {}, "Interprète ou titre vide")
         return issues
 
+    # Fiche mal remplie : nom de fichier, nom générique, interprète identique au titre
+    why = []
+    if FILE_EXT_RE.search(p0) or FILE_EXT_RE.search(t0):
+        why.append("nom de fichier")
+    if GENERIC_RE.match(p0) or GENERIC_RE.match(t0):
+        why.append("nom générique")
+    if norm_key(p0) == norm_key(t0) and p0 not in exceptions:
+        why.append("interprète identique au titre")
+    if why:
+        add("Fiche mal remplie", {"Performer": FILE_EXT_RE.sub("", p0).strip() or None,
+                                  "Title": FILE_EXT_RE.sub("", t0).strip() or None},
+            "Vérifier l'interprète et le titre : " + ", ".join(why))
+
     # Encodage cassé
     fp, ft = fix_mojibake(p0), fix_mojibake(t0)
     if fp or ft:
@@ -467,6 +486,16 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
             for x, e in lost:
                 steps = [st for st in steps if not st.startswith(x)]
                 steps.append(f"{x} retiré{e} (trop long pour le champ Version, {version_max} caractères au plus)")
+        # 3) encore trop long : la parenthèse de fin (sous-titre, mashup...) va dans le champ Version,
+        # seulement s'il est libre et si elle y tient ; sinon elle reste dans le titre
+        if music and free and "Version" not in prop and rds_len(main, new_t) > rds_limit:
+            m = GROUP_RE.search(new_t)
+            if m and m.start() > 0 and m.group(1).strip():
+                inner = m.group(1).strip()
+                if not version_max or len(inner) <= version_max:
+                    new_t = new_t[: m.start()].rstrip()
+                    prop["Version"] = inner
+                    steps.append(f"sous-titre \"{inner}\" rangé dans le champ Version (vérifier)")
         if main != p:
             prop["Performer"] = main
         if new_t != t:
@@ -484,6 +513,7 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
 
 # Règles affichées dans l'onglet Règles : (nom du problème, exemple avant, exemple après)
 RULES = [
+    ("Fiche mal remplie", "SWV / Right Here instrumental.mp3", "SWV / Right Here instrumental (vérifier)"),
     ("Champ vide", "(interprète ou titre vide)", ""),
     ("Encodage", "La Fine Ã‰quipe", "La Fine Équipe"),
     ("Tiret bas", "Contact_sports", "Contact sports"),
@@ -522,7 +552,8 @@ ALWAYS = [
     "ailleurs (émissions...), le champ Version n'est jamais modifié",
     "Champ Version déjà rempli : jamais modifié, sauf s'il contient un feat.",
     "Trop long pour le RDS : la version part avant le feat. ; les deux sont rangés dans le champ Version "
-    "(qui n'apparaît pas dans le RadioText) s'il est vide : feat. X (Remix)",
+    "(qui n'apparaît pas dans le RadioText) s'il est vide : feat. X (Remix) ; si c'est encore trop long, "
+    "la parenthèse de fin (sous-titre) y va aussi quand le champ est libre et qu'elle y tient",
 ]
 
 

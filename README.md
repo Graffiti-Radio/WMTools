@@ -56,7 +56,12 @@ musicales (commentaire MUSIC dans WinMedia), la version (remix, radio edit...) e
 puis le feat. ; si le champ Version de la fiche est vide, ils y sont rangés ("feat. X (Remix)") : ce champ
 n'apparaît pas dans le RadioText. Un champ Version déjà rempli n'est jamais modifié, sauf s'il contient un feat.
 qui tient dans le titre. Les autres fiches (émissions, habillage...) ne sont que signalées, et leur champ Version
-n'est jamais touché. Quand un titre a un remix et un feat., l'ordre retenu est "Titre (feat. X) (Version)".
+n'est jamais touché. Quand un titre a un remix et un feat., l'ordre retenu est "Titre (feat. X) (Version)". Si c'est encore trop long, la parenthèse
+de fin du titre (sous-titre) va aussi dans le champ Version quand il est libre et qu'elle y tient (longueur maximale
+du champ lue dans la base).
+
+Fiche mal remplie : un nom de fichier (".mp3", ".wav"...), un nom générique ("Track 05", "Unknown Artist") ou un
+interprète identique au titre sont signalés ; l'extension est retirée, le reste est à vérifier à la main.
 
 Réglages enregistrés dans `%APPDATA%\WMTools` (serveurs, sélections, graphies volontaires, règles, historique).
 

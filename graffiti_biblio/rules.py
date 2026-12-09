@@ -311,13 +311,13 @@ def rds_len(performer: str, title: str) -> int:
 
 def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None,
             disabled: set[str] | None = None, version: str = "", rds_limit: int | None = None,
-            music: bool = True) -> list[Issue]:
+            music: bool = True, version_max: int | None = None) -> list[Issue]:
     """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires ;
     `disabled` : règles décochées dans l'onglet Règles (noms de RULES) ; `version` : champ Version de la fiche
     (jamais modifié s'il est déjà rempli, sauf s'il contient un feat.) ; `rds_limit` : longueur maximale du
     RadioText "Interprète - Titre" (None : pas de contrôle) ; `music` : fiche d'une catégorie musicale. Hors musique
     (émissions, habillage...), pas de règle feat. ni version, le champ Version n'est jamais touché et un titre trop
-    long pour le RDS est seulement signalé."""
+    long pour le RDS est seulement signalé ; `version_max` : longueur maximale du champ Version dans la base."""
     exceptions = exceptions or set()
     disabled = disabled or set()
     p0 = performer or ""
@@ -456,7 +456,17 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
             steps.append(f"feat. {join_guests(g)} " + ("rangé dans le champ Version" if free
                                                      else f"retiré (champ Version déjà rempli : \"{v0}\")"))
         if free and (moved_v or moved_g):
-            prop["Version"] = compose(f"feat. {join_guests(moved_g)}", [], moved_v) if moved_g else " ".join(moved_v)
+            # ce qui tient dans le champ Version, par ordre de préférence : "feat. X (Remix)", "feat. X", "Remix"
+            feat = f"feat. {join_guests(moved_g)}" if moved_g else ""
+            ver = " ".join(moved_v)
+            options = [x for x in (compose(feat, [], moved_v) if feat else "", feat, ver) if x]
+            fit = next((x for x in options if not version_max or len(x) <= version_max), "")
+            if fit:
+                prop["Version"] = fit
+            lost = [(x, e) for x, txt, e in ((f"version \"{ver}\"", ver, "e"), (feat, feat, "")) if txt and txt not in fit]
+            for x, e in lost:
+                steps = [st for st in steps if not st.startswith(x)]
+                steps.append(f"{x} retiré{e} (trop long pour le champ Version, {version_max} caractères au plus)")
         if main != p:
             prop["Performer"] = main
         if new_t != t:

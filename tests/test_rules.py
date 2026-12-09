@@ -136,3 +136,17 @@ def test_hors_musique():
     assert "Écriture de feat." not in full("Emission", "Le magazine ft Invité", music=False)
     assert "feat. dans la version" not in full("Emission", "Le magazine", version="feat X", music=False)
     assert "feat. dans l'interprète" not in full("Emission feat. X", "Le magazine", music=False)
+
+
+def test_version_limitee_par_la_base():
+    t = "Noise-Daniel Maloso Remix (feat. Scott Fraser and Douglas Mc Carthy)"
+    r = full("HEADMAN", t, limit=62)
+    assert r["Trop long pour le RDS"][0]["Version"] == "feat. Scott Fraser and Douglas Mc Carthy"
+    r = {i.problem: (i.proposal, i.note) for i in analyze(1, "HEADMAN", t, rds_limit=62, version_max=30)}
+    assert r["Trop long pour le RDS"][0] == {"Title": "Noise-Daniel Maloso Remix"}
+    assert "trop long pour le champ Version" in r["Trop long pour le RDS"][1]
+    # le feat. seul tient : on le garde, la version est retirée
+    r = {i.problem: (i.proposal, i.note) for i in analyze(1, "Bloc Party", "Helicopter (feat. Peaches) (Weird Science Remix)",
+                                                          rds_limit=30, version_max=20)}
+    assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter", "Version": "feat. Peaches"}
+    assert 'version "Weird Science Remix" retirée' in r["Trop long pour le RDS"][1]

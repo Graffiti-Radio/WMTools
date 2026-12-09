@@ -105,6 +105,19 @@ class WinMediaDB:
         finally:
             conn.close()
 
+    def field_sizes(self) -> dict[str, int | None]:
+        """Longueur maximale (en caractères) de Performer, Title et Version dans Media (None : sans limite connue).
+        SQL Server refuse d'écrire un texte plus long ("String or binary data would be truncated")."""
+        rows = self.conn.cursor().execute(
+            "SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_NAME = 'Media' AND COLUMN_NAME IN ('Performer', 'Title', 'Version')").fetchall()
+        sizes = {"Performer": None, "Title": None, "Version": None}
+        for name, n in rows:
+            for k in sizes:
+                if k.lower() == (name or "").lower():
+                    sizes[k] = n if n and n > 0 else None  # -1 : nvarchar(max)
+        return sizes
+
     def categories(self) -> list[Category]:
         rows = self.conn.cursor().execute("SELECT ICategory, Name, Comment, Container FROM Category ORDER BY Name").fetchall()
         ids = {r[0] for r in rows}

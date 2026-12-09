@@ -16,7 +16,7 @@ from . import musicbrainz, rules, stats, store
 from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre", "Version": "Version"}
@@ -432,6 +432,10 @@ class App(tk.Tk):
             conf = self.server_conf()
             writable = bool(conf and conf.get("ecriture") and self.base.get() == conf.get("base"))
             self.db = WinMediaDB(self.server_address(), self.base.get(), writable)
+            try:
+                self.sizes = self.db.field_sizes()
+            except Exception:  # noqa: BLE001
+                self.sizes = {}
             self.categories = self.db.categories()
             self.counts = self.db.category_counts()
         except Exception as e:  # noqa: BLE001
@@ -576,11 +580,23 @@ class App(tk.Tk):
         issues = []
         limit = self.rds_limit_value()
         for mid, (p, t, v) in media.items():
-            issues += rules.analyze(mid, p, t, exc, version=v, rds_limit=limit, music=mid in music)
+            issues += rules.analyze(mid, p, t, exc, version=v, rds_limit=limit, music=mid in music,
+                                    version_max=self.field_max("Version"))
         issues += rules.find_duplicates([(mid, p, t) for mid, (p, t, v) in media.items()])
         for i in issues:
             i.categories = sorted(set(cats_of.get(i.media_id, [])))
         return issues
+
+    def field_max(self, key: str) -> int | None:
+        return (getattr(self, "sizes", None) or {}).get(key)
+
+    def too_long(self, values: dict) -> str | None:
+        """Message si un champ dépasse la longueur permise par la base, sinon None."""
+        for k, v in values.items():
+            n = self.field_max(k)
+            if n and len(v or "") > n:
+                return f"{FIELD_FR[k]} trop long : {len(v)} caractères pour {n} au plus dans WinMedia (\"{v}\")."
+        return None
 
     def rds_limit_value(self) -> int:
         try:
@@ -748,6 +764,9 @@ class App(tk.Tk):
             e = saved.get(self._todo_key(i))
             if not e:
                 continue
+            if self.too_long(e["proposition"]):  # proposition gardée avant la 2.6.1 : trop longue pour la base
+                i.note = "Ancienne proposition trop longue pour WinMedia : coche retirée. " + i.note
+                continue
             if e["actuel"] == {"Performer": i.current["Performer"], "Title": i.current["Title"]}:
                 i.proposal = {k: v for k, v in e["proposition"].items() if v != i.current.get(k, "")}
                 if e.get("modifiee"):
@@ -908,11 +927,18 @@ class App(tk.Tk):
         counter.grid(row=7, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
         limit = self.rds_limit_value()
 
+        vmax = self.field_max("Version")
+
         def count(*_):
             n = rules.rds_len(entries["Performer"].get().strip(), entries["Title"].get().strip())
             over = n > limit
-            counter.config(text=f"RDS : {n} / {limit} caractères" + ("  (trop long : sera coupé)" if over else ""),
-                           foreground="#c01c28" if over else "#1b6e3c")
+            text = f"RDS : {n} / {limit} caractères" + ("  (trop long : sera coupé)" if over else "")
+            if "Version" in entries and vmax:
+                nv = len(entries["Version"].get().strip())
+                text += f"     Version : {nv} / {vmax} caractères" + ("  (trop long : refusé par WinMedia)"
+                                                                        if nv > vmax else "")
+                over = over or nv > vmax
+            counter.config(text=text, foreground="#c01c28" if over else "#1b6e3c")
         for v in entries.values():
             v.trace_add("write", count)
         count()
@@ -1243,6 +1269,9 @@ class App(tk.Tk):
     def _write_fiche(self, mid: int, current: dict, new: dict) -> tuple[bool, str, list | None]:
         """Écrit une fiche dans WinMedia, la note dans l'historique et retire ses remarques de la liste.
         Retourne (écrit ?, message, doublon) ; doublon = les deux fiches si le nom est déjà pris."""
+        why = self.too_long(new)
+        if why:
+            return False, f"Fiche {mid} : {why}", None
         try:
             before = self.db.apply_change(mid, current, new)
         except ChangedMeanwhile as e:

@@ -106,6 +106,8 @@ def option(name: str, default=None):
         return st[name]
     if name == "avertir_accents":  # utile si le RDS affiche mal les accents (cas de Graffiti Radio)
         return _legacy(st)
+    if name == "limite_rds":  # Graffiti Radio : RadioText coupé à 62 caractères ; norme RDS : 64
+        return 62 if _legacy(st) else 64
     return default
 
 

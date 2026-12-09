@@ -17,8 +17,7 @@ class FakeCursor:
         elif sql.startswith("SELECT COLUMNPROPERTY"):
             self._row = (self.base["identity"],)
         elif sql.startswith("UPDATE Media"):
-            p, t, mid = params
-            v = self.base["media"][mid][2]
+            p, t, v, mid = params
             self.base["media"][mid] = (p, t, v)
         elif sql.startswith("INSERT INTO Journal"):
             self.base["journal"].append(params[0])
@@ -95,3 +94,18 @@ def test_serveurs_par_defaut(tmp_path, monkeypatch):
     assert [s["nom"] for s in store.servers()] == ["PC onair", "PC coor"]
     assert store.disabled_rules() == {"Interprète en majuscules"}
     assert store.option("avertir_accents") is True
+
+
+def test_ecrit_la_version(monkeypatch):
+    w, base = make(monkeypatch)
+    w.apply_change(91, {"Performer": "A TRIBE CALLED QUEST", "Title": "hidden track !", "Version": ""},
+                   {"Title": "Hidden Track", "Version": "Radio Edit"})
+    assert base["media"][91] == ("A TRIBE CALLED QUEST", "Hidden Track", "Radio Edit")
+    assert base["journal"][-1].endswith("version=N'Radio Edit' where imedia=91")
+
+
+def test_version_changee_entre_temps(monkeypatch):
+    w, base = make(monkeypatch)
+    with pytest.raises(db.ChangedMeanwhile):
+        w.apply_change(91, {"Performer": "A TRIBE CALLED QUEST", "Title": "hidden track !", "Version": "Live"},
+                       {"Version": ""})

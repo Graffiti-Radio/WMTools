@@ -17,7 +17,7 @@ TITLE = "Titre"
 class Issue:
     media_id: int
     problem: str
-    current: dict  # {"Performer": ..., "Title": ...}
+    current: dict  # {"Performer": ..., "Title": ..., "Version": ...}
     proposal: dict  # seulement les champs à changer
     note: str = ""
     categories: list = field(default_factory=list)
@@ -194,17 +194,121 @@ def fix_mojibake(s: str) -> str | None:
     return fixed if fixed != s else None
 
 
+# ---------------------------------------------------------------- invités, versions, parenthèses
+
+GROUP_RE = re.compile(r"\s*[\(\[]([^\(\)\[\]]*)[\)\]]\s*$")
+FEAT_WORD = re.compile(r"^\s*(feat\.?|ft\.?|featuring)\s+(.+?)\s*$", re.IGNORECASE)
+BARE_FEAT = re.compile(r"\s+(feat\.?|ft\.?|featuring)\s+(.+)$", re.IGNORECASE)
+RDS_DEFAULT = 64  # norme RDS RadioText ; certaines chaînes coupent avant (62 chez Graffiti Radio)
+
+
+def merge_guests(*lists) -> list[str]:
+    out, seen = [], set()
+    for lst in lists:
+        for g in lst:
+            k = norm_key(g)
+            if g and k not in seen:
+                seen.add(k)
+                out.append(g)
+    return out
+
+
+def _peel(s: str) -> tuple[str, list[str], list[str]]:
+    """Retire de la fin les parenthèses d'invités et de versions : 'T (Remix) (feat. X)' -> ('T', ['X'], ['Remix'])."""
+    groups = []
+    while True:
+        m = GROUP_RE.search(s)
+        if not m:
+            break
+        inner = m.group(1).strip()
+        fm = FEAT_WORD.match(inner)
+        if fm:
+            groups.insert(0, ("g", fm.group(2).strip()))
+        elif VERSION_WORDS.search(inner):
+            groups.insert(0, ("v", inner))
+        else:
+            break
+        s = s[: m.start()].rstrip()
+    guests = [x for k, x in groups if k == "g"]
+    versions = [x for k, x in groups if k == "v"]
+    m = BARE_FEAT.search(s)
+    if m and m.start() > 0:
+        guests = [m.group(2).strip()] + guests
+        s = s[: m.start()].strip(" -")
+    return s, guests, versions
+
+
+def parse_title(t: str) -> tuple[str, list[str], list[str]]:
+    """Découpe un titre en (titre seul, invités, versions).
+    'Helicopter ft Peaches - Weird Science Remix' -> ('Helicopter', ['Peaches'], ['Weird Science Remix'])."""
+    s = (t or "").strip()
+    dash = []
+    head, sep, tail = s.partition(" - ")
+    if sep and VERSION_WORDS.search(tail) and not FEAT_WORD.match(tail):
+        tb, tg, tv = _peel(tail)
+        s, dash, dash_guests = head, [tb] + tv, tg
+    else:
+        dash_guests = []
+    base, guests, versions = _peel(s)
+    return base, merge_guests(guests, dash_guests), versions + dash
+
+
+def compose(base: str, guests: list[str], versions: list[str]) -> str:
+    """Ordre de la charte : 'Titre (feat. X) (Version)'."""
+    out = base
+    if guests:
+        out += f" (feat. {join_guests(guests)})"
+    for v in versions:
+        out += f" ({v})"
+    return out
+
+
+def unbalanced(s: str) -> bool:
+    return s.count("(") != s.count(")")
+
+
+def fix_parens(s: str) -> str:
+    """Ferme les parenthèses restées ouvertes et retire les fermantes en trop.
+    'Helicopter (Weird Science Remix (feat. Peaches)' -> 'Helicopter (Weird Science Remix) (feat. Peaches)'."""
+    out, depth = [], 0
+    for ch in s:
+        if ch == "(":
+            if depth:
+                while out and out[-1] == " ":
+                    out.pop()
+                out += [")", " "]
+                depth -= 1
+            out.append(ch)
+            depth += 1
+        elif ch == ")":
+            if depth:
+                out.append(ch)
+                depth -= 1
+        else:
+            out.append(ch)
+    res = "".join(out).rstrip() + ")" * depth
+    return re.sub(r"\s{2,}", " ", res).strip()
+
+
+def rds_len(performer: str, title: str) -> int:
+    """Longueur du RadioText "Interprète - Titre" (le champ Version n'y figure pas)."""
+    return len(f"{performer} - {title}")
+
+
 # ---------------------------------------------------------------- analyse
 
 def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None,
-            disabled: set[str] | None = None) -> list[Issue]:
+            disabled: set[str] | None = None, version: str = "", rds_limit: int | None = None) -> list[Issue]:
     """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires ;
-    `disabled` : règles décochées dans l'onglet Règles (noms de RULES)."""
+    `disabled` : règles décochées dans l'onglet Règles (noms de RULES) ; `version` : champ Version de la fiche
+    (jamais modifié s'il est déjà rempli, sauf s'il contient un feat.) ; `rds_limit` : longueur maximale du
+    RadioText "Interprète - Titre" (None : pas de contrôle)."""
     exceptions = exceptions or set()
     disabled = disabled or set()
     p0 = performer or ""
     t0 = title or ""
-    cur = {"Performer": p0, "Title": t0}
+    v0 = version or ""
+    cur = {"Performer": p0, "Title": t0, "Version": v0}
     issues: list[Issue] = []
 
     def add(problem, proposal, note=""):
@@ -236,28 +340,39 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if "’" in p or "’" in t:
         add("Apostrophe courbe", {"Performer": p.replace("’", "'"), "Title": t.replace("’", "'")})
 
+    # Parenthèses non fermées (souvent un remix et un feat. mélangés)
+    if unbalanced(p) and p not in exceptions:
+        add("Parenthèses non fermées", {"Performer": fix_parens(p)}, "Vérifier la proposition")
+    if unbalanced(t) and t not in exceptions:
+        add("Parenthèses non fermées", {"Title": compose(*parse_title(fix_parens(t)))}, "Vérifier la proposition")
+
     # Invité·e·s : l'interprète ne contient que l'artiste principal (règle de séparation des artistes
-    # de WinMedia), les invité·e·s vont dans le titre, entre parenthèses : "Titre (feat. X)".
+    # de WinMedia), les invité·e·s vont dans le titre : "Titre (feat. X) (Version)".
+    base, guests, versions = parse_title(fix_parens(t) if unbalanced(t) else t)
     mp = FEAT_RE.search(p)
-    mt = FEAT_RE.search(t)
     if mp:
         guest = mp.group(2).strip()
         main = p[: mp.start()].strip(" -,")
         if is_all_caps(guest) and not is_all_caps(t):
             guest = name_case(guest)
-        base_t = t[: mt.start()].strip(" -") if mt else t
-        guests = [guest] + ([mt.group(2).strip()] if mt and norm_key(mt.group(2)) != norm_key(guest) else [])
-        add("feat. dans l'interprète", {"Performer": main, "Title": f"{base_t} (feat. {join_guests(guests)})"})
-    elif mt:
-        want = f"{t[: mt.start()].strip(' -')} (feat. {mt.group(2).strip()})"
+        add("feat. dans l'interprète", {"Performer": main, "Title": compose(base, merge_guests([guest], guests), versions)})
+    elif guests and not unbalanced(t):  # parenthèses non fermées : règle dédiée
+        want = compose(base, guests, versions)
         if want != t:
-            add("Écriture de feat.", {"Title": want})
+            in_order = f"(feat. {join_guests(guests)})" in t and " - " not in t
+            add("Ordre feat. / version" if in_order else "Écriture de feat.", {"Title": want})
+
+    # feat. rangé dans le champ Version : il va dans le titre
+    fv = FEAT_WORD.match(v0.strip().strip("()[]")) if v0.strip() else None
+    if fv:
+        add("feat. dans la version", {"Title": compose(base, merge_guests(guests, [fv.group(2).strip()]), versions),
+                                      "Version": ""})
 
     # " - " ou "/" (coupent l'affichage dans l'appli et sur les lecteurs)
     if " - " in t:
         head, _, tail = t.partition(" - ")
-        if VERSION_WORDS.search(tail):
-            add("Version avec \" - \"", {"Title": f"{head} ({tail})"})
+        if VERSION_WORDS.search(tail) and not FEAT_WORD.match(tail):
+            add("Version avec \" - \"", {"Title": compose(*parse_title(t))})
         else:
             add("\" - \" dans le titre", {"Title": f"{head} : {tail}"}, "Vérifier : \" - \" coupe l'affichage")
     if " - " in p:
@@ -297,6 +412,39 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if fix_contr(t) != t:
         add("Apostrophe manquante", {"Title": fix_contr(t)})
 
+    # Trop long pour le RDS : on retire d'abord la version (rangée dans le champ Version s'il est vide),
+    # puis le feat. ; au-delà, à raccourcir à la main.
+    if rds_limit and rds_len(p, t) > rds_limit:
+        main = p
+        g = guests
+        if mp:
+            main = p[: mp.start()].strip(" -,")
+            g = merge_guests([mp.group(2).strip()], guests)
+        new_t = compose(base, g, versions)
+        prop, steps = {}, []
+        if versions and rds_len(main, new_t) > rds_limit:
+            new_t = compose(base, g, [])
+            ver = " ".join(versions)
+            if not v0.strip():
+                prop["Version"] = ver
+                steps.append(f"version \"{ver}\" rangée dans le champ Version")
+            else:
+                steps.append(f"version \"{ver}\" retirée (champ Version déjà rempli : \"{v0}\")")
+        if g and rds_len(main, new_t) > rds_limit:
+            new_t = compose(base, [], [])
+            steps.append(f"feat. {join_guests(g)} retiré")
+        if main != p:
+            prop["Performer"] = main
+        if new_t != t:
+            prop["Title"] = new_t
+        note = f"{rds_len(p, t)} caractères pour {rds_limit}"
+        if steps:
+            note += " : " + " ; ".join(steps)
+        left = rds_len(main, new_t)
+        if left > rds_limit:
+            note += f" ; encore {left} caractères : à raccourcir à la main"
+        add("Trop long pour le RDS", prop, note)
+
     return issues
 
 
@@ -310,6 +458,10 @@ RULES = [
     ("Apostrophe manquante", "Jai faim", "J'ai faim"),
     ("feat. dans l'interprète", "Orelsan feat. Stromae / La pluie", "Orelsan / La pluie (feat. Stromae)"),
     ("Écriture de feat.", "La pluie ft Stromae", "La pluie (feat. Stromae)"),
+    ("Ordre feat. / version", "Titre (X Remix) (feat. Y)", "Titre (feat. Y) (X Remix)"),
+    ("feat. dans la version", "Titre, Version : feat X", "Titre (feat. X), Version vide"),
+    ("Parenthèses non fermées", "Titre (X Remix (feat. Y)", "Titre (feat. Y) (X Remix)"),
+    ("Trop long pour le RDS", "Titre (feat. Y) (X Remix)", "Titre (feat. Y), Version : X Remix"),
     ('Version avec " - "', "Titre - Radio Edit", "Titre (Radio Edit)"),
     ('" - " dans le titre', "Titre - Suite", "Titre : Suite"),
     ('" - " dans l\'interprète', "A - B", "A, B"),
@@ -331,6 +483,10 @@ ALWAYS = [
     "(dans un champ tout en majuscules : seulement les sigles sans voyelle, comme NTM, DJ, MC)",
     "Plusieurs invités : (feat. X & Y), (feat. X, Y & Z)",
     "L'interprète ne contient que l'artiste principal ; les invités vont dans le titre : Titre (feat. X)",
+    "Remix et feat. ensemble : Titre (feat. X) (Version)",
+    "Champ Version : jamais modifié s'il est déjà rempli (dates des émissions, \"...\"), sauf s'il contient un feat.",
+    "Trop long pour le RDS : la version part avant le feat. ; elle est rangée dans le champ Version "
+    "(qui n'apparaît pas dans le RadioText) si celui-ci est vide",
 ]
 
 

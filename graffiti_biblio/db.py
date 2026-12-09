@@ -1,7 +1,7 @@
 """Lecture de la base SQL Server de WinMedia.
 
 Les lectures passent par une connexion en lecture seule. La seule écriture possible est
-WinMediaDB.apply_change (version 2), sur la base de travail du PC onair uniquement.
+WinMediaDB.apply_change, sur un serveur déclaré "base de travail" uniquement.
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ class Entry:
     entered: datetime | None  # Belong.Beginning : entrée dans la catégorie
     performer: str
     title: str
+    version: str = ""  # Media.Version : n'apparaît pas dans le RadioText
 
 
 def pick_driver() -> str:
@@ -118,10 +119,10 @@ class WinMediaDB:
             return []
         marks = ",".join("?" * len(category_ids))
         rows = self.conn.cursor().execute(
-            f"SELECT b.Media, b.Category, b.Beginning, m.Performer, m.Title "
+            f"SELECT b.Media, b.Category, b.Beginning, m.Performer, m.Title, m.Version "
             f"FROM Belong b JOIN Media m ON m.IMedia = b.Media WHERE b.Category IN ({marks}) AND b.{CURRENT}",
             *category_ids).fetchall()
-        return [Entry(r[0], r[1], r[2], r[3] or "", r[4] or "") for r in rows]
+        return [Entry(r[0], r[1], r[2], r[3] or "", r[4] or "", r[5] or "") for r in rows]
 
     def first_entry(self, category_ids: list[int]) -> dict[int, datetime]:
         """Plus ancienne entrée connue de chaque fiche, toutes catégories confondues, anciennes comprises
@@ -161,12 +162,12 @@ class WinMediaDB:
         return self.writable and not DATED_COPY.search(self.database)
 
     def apply_change(self, media_id: int, expected: dict, new: dict) -> dict:
-        """Change l'interprète et/ou le titre d'UNE fiche, comme le fait WinMedia :
+        """Change l'interprète, le titre et/ou la version d'UNE fiche, comme le fait WinMedia :
         UPDATE de Media (Modify en heure UTC) et une ligne dans Journal.
 
-        expected : {"Performer": ..., "Title": ...} lus par l'outil. Si la fiche a changé depuis
-        (comparaison exacte, majuscules comprises), rien n'est écrit et ChangedMeanwhile est levée.
-        Retourne la fiche telle qu'elle était juste avant (Performer, Title, Version).
+        expected : {"Performer": ..., "Title": ..., "Version": ...} lus par l'outil (Version facultative).
+        Si la fiche a changé depuis (comparaison exacte, majuscules comprises), rien n'est écrit et
+        ChangedMeanwhile est levée. Retourne la fiche telle qu'elle était juste avant (Performer, Title, Version).
         """
         if not self.can_write():
             raise PermissionError("Écriture refusée : seulement sur un serveur déclaré \"base de travail\".")
@@ -178,16 +179,17 @@ class WinMediaDB:
             if row is None:
                 raise ChangedMeanwhile(f"La fiche {media_id} n'existe plus.")
             before = {"Performer": row[0] or "", "Title": row[1] or "", "Version": row[2] or ""}
-            for k in ("Performer", "Title"):
-                if before[k] != expected[k]:
+            for k in ("Performer", "Title", "Version"):
+                if k in expected and before[k] != (expected[k] or ""):
                     raise ChangedMeanwhile(f"La fiche {media_id} a été modifiée entre-temps "
                                            f"({k} : \"{before[k]}\" au lieu de \"{expected[k]}\").")
             after = {"Performer": new.get("Performer", before["Performer"]),
                      "Title": new.get("Title", before["Title"])}
-            cur.execute("UPDATE Media SET Performer = ?, Title = ?, Modify = GETUTCDATE() WHERE IMedia = ?",
-                        after["Performer"], after["Title"], media_id)
+            version = new["Version"] if "Version" in new else row[2]  # inchangée : valeur d'origine (NULL compris)
+            cur.execute("UPDATE Media SET Performer = ?, Title = ?, Version = ?, Modify = GETUTCDATE() WHERE IMedia = ?",
+                        after["Performer"], after["Title"], version, media_id)
             command = (f"update media set performer={_sql_text(after['Performer'])},title={_sql_text(after['Title'])},"
-                       f"version={_sql_text(before['Version'])} where imedia={int(media_id)}")
+                       f"version={_sql_text(version)} where imedia={int(media_id)}")
             identity = cur.execute("SELECT COLUMNPROPERTY(OBJECT_ID('Journal'), 'IJournal', 'IsIdentity')").fetchone()[0]
             if identity == 1:
                 cur.execute("INSERT INTO Journal (Command, Modify) VALUES (?, GETUTCDATE())", command)
@@ -202,14 +204,21 @@ class WinMediaDB:
         finally:
             conn.close()
 
-    def same_name(self, media_id: int, performer: str, title: str) -> list[dict]:
+    def same_name(self, media_id: int, performer: str, title: str, version: str | None = None) -> list[dict]:
         """Doublon : la fiche media_id et l'autre fiche qui porte déjà ce nom (même version).
-        WinMedia interdit deux fiches avec le même interprète, titre et version (casse ignorée)."""
+        WinMedia interdit deux fiches avec le même interprète, titre et version (casse ignorée).
+        version : la version voulue (None : celle de la fiche, inchangée)."""
         cur = self.conn.cursor()
-        rows = cur.execute(
-            "SELECT m.IMedia, m.Performer, m.Title, m.Version FROM Media m WHERE m.IMedia = ? OR "
-            "(m.Performer = ? AND m.Title = ? AND m.Version = (SELECT Version FROM Media WHERE IMedia = ?) "
-            "AND m.IMedia <> ?)", media_id, performer, title, media_id, media_id).fetchall()
+        if version is None:
+            rows = cur.execute(
+                "SELECT m.IMedia, m.Performer, m.Title, m.Version FROM Media m WHERE m.IMedia = ? OR "
+                "(m.Performer = ? AND m.Title = ? AND m.Version = (SELECT Version FROM Media WHERE IMedia = ?) "
+                "AND m.IMedia <> ?)", media_id, performer, title, media_id, media_id).fetchall()
+        else:
+            rows = cur.execute(
+                "SELECT m.IMedia, m.Performer, m.Title, m.Version FROM Media m WHERE m.IMedia = ? OR "
+                "(m.Performer = ? AND m.Title = ? AND ISNULL(m.Version, '') = ? AND m.IMedia <> ?)",
+                media_id, performer, title, version, media_id).fetchall()
         out = []
         for r in sorted(rows, key=lambda r: r[0] != media_id):
             cats = [c[0] for c in cur.execute(

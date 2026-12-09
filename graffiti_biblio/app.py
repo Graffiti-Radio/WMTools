@@ -16,10 +16,11 @@ from . import musicbrainz, rules, stats, store
 from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
-FIELD_FR = {"Performer": "Interprète", "Title": "Titre"}
+FIELD_FR = {"Performer": "Interprète", "Title": "Titre", "Version": "Version"}
+FIELDS = ("Performer", "Title", "Version")
 STAT_KEYS = ("titles", "recent", "old", "never", "to_check")
 STAT_FR = {"titles": "Titres", "recent": "Ajoutés depuis moins de 6 mois", "old": "Ajoutés il y a plus de 3 ans",
            "never": "Jamais diffusés", "to_check": "Fiches à vérifier"}
@@ -43,7 +44,8 @@ def fmt_date(d) -> str:
 
 
 def fmt_pair(d: dict) -> str:
-    return f"{d.get('Performer', '')}  /  {d.get('Title', '')}"
+    v = d.get("Version") or ""
+    return f"{d.get('Performer', '')}  /  {d.get('Title', '')}" + (f"  [{v}]" if v else "")
 
 
 class App(tk.Tk):
@@ -328,6 +330,15 @@ class App(tk.Tk):
                         variable=self.warn_accents,
                         command=lambda: store.set_option("avertir_accents", self.warn_accents.get())
                         ).grid(row=len(rules.RULES), column=0, columnspan=2, sticky="w", pady=(8, 0))
+        rds = ttk.Frame(box)
+        rds.grid(row=len(rules.RULES) + 1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(rds, text="Longueur maximale du RDS (\"Interprète - Titre\") :").pack(side="left")
+        self.rds_limit = tk.IntVar(value=int(store.option("limite_rds")))
+        spin = ttk.Spinbox(rds, from_=20, to=64, width=4, textvariable=self.rds_limit, command=self.save_rds_limit)
+        spin.pack(side="left", padx=6)
+        spin.bind("<FocusOut>", lambda e: self.save_rds_limit())
+        spin.bind("<Return>", lambda e: self.save_rds_limit())
+        ttk.Label(rds, text="caractères (norme : 64)", foreground="#666").pack(side="left")
         always = ttk.LabelFrame(right, text="Toujours respecté (pas de case)", padding=8)
         always.pack(fill="x")
         for line in rules.ALWAYS:
@@ -547,18 +558,35 @@ class App(tk.Tk):
     def run_rules(self, entries):
         exc = store.exceptions()
         cat_names = {c.id: c.name for c in self.categories}
-        media: dict[int, tuple[str, str]] = {}
+        media: dict[int, tuple[str, str, str]] = {}
         cats_of: dict[int, list[str]] = {}
         for e in entries:
-            media[e.media_id] = (e.performer, e.title)
+            media[e.media_id] = (e.performer, e.title, getattr(e, "version", "") or "")
             cats_of.setdefault(e.media_id, []).append(cat_names.get(e.category_id, ""))
         issues = []
-        for mid, (p, t) in media.items():
-            issues += rules.analyze(mid, p, t, exc)
-        issues += rules.find_duplicates([(mid, p, t) for mid, (p, t) in media.items()])
+        limit = self.rds_limit_value()
+        for mid, (p, t, v) in media.items():
+            issues += rules.analyze(mid, p, t, exc, version=v, rds_limit=limit)
+        issues += rules.find_duplicates([(mid, p, t) for mid, (p, t, v) in media.items()])
         for i in issues:
             i.categories = sorted(set(cats_of.get(i.media_id, [])))
         return issues
+
+    def rds_limit_value(self) -> int:
+        try:
+            n = int(self.rds_limit.get())
+        except (tk.TclError, ValueError, AttributeError):
+            n = int(store.option("limite_rds"))
+        return max(20, min(64, n))
+
+    def save_rds_limit(self):
+        n = self.rds_limit_value()
+        if n == store.option("limite_rds"):
+            return
+        store.set_option("limite_rds", n)
+        if getattr(self, "_last", None):  # la règle RDS est recalculée sur la dernière analyse
+            entries, first, last, _ = self._last
+            self.show_results(entries, first, last, self.run_rules(entries))
 
     def refresh_after_rules(self):
         """Une règle a été cochée ou décochée : la liste des corrections est recalculée."""
@@ -711,7 +739,7 @@ class App(tk.Tk):
             if not e:
                 continue
             if e["actuel"] == {"Performer": i.current["Performer"], "Title": i.current["Title"]}:
-                i.proposal = {k: v for k, v in e["proposition"].items() if v != i.current[k]}
+                i.proposal = {k: v for k, v in e["proposition"].items() if v != i.current.get(k, "")}
                 if e.get("modifiee"):
                     i.note = "Modifiée par toi"
                     i.edited = True
@@ -849,18 +877,32 @@ class App(tk.Tk):
         ttk.Label(win, text=f"Fiche {i.media_id}  ·  {', '.join(i.categories)}  ·  {i.problem}",
                   font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(10, 4))
         entries, sources = {}, {}
-        for r, key in enumerate(("Performer", "Title")):
+        keys = FIELDS if "Version" in i.current else ("Performer", "Title")
+        for r, key in enumerate(keys):
             base = 1 + r * 2
-            ttk.Label(win, text=FIELD_FR[key]).grid(row=base, column=0, sticky="w", padx=10, pady=(8, 0))
-            ttk.Label(win, text=f"Actuel : {i.current[key]}", foreground="#666").grid(row=base, column=1, sticky="w",
-                                                                                     padx=10, pady=(8, 0))
+            label = FIELD_FR[key] + (" (n'apparaît pas dans le RDS)" if key == "Version" else "")
+            ttk.Label(win, text=label).grid(row=base, column=0, sticky="w", padx=10, pady=(8, 0))
+            ttk.Label(win, text=f"Actuel : {i.current[key] or '(vide)'}", foreground="#666").grid(
+                row=base, column=1, sticky="w", padx=10, pady=(8, 0))
             sources[key] = ttk.Label(win, text="", foreground="#1a5fb4")
             sources[key].grid(row=base, column=2, sticky="e", padx=10, pady=(8, 0))
             v = tk.StringVar(value=prop[key])
             ttk.Entry(win, textvariable=v, width=80).grid(row=base + 1, column=0, columnspan=3, padx=10, sticky="we")
             entries[key] = v
+        counter = ttk.Label(win, text="")
+        counter.grid(row=7, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
+        limit = self.rds_limit_value()
+
+        def count(*_):
+            n = rules.rds_len(entries["Performer"].get().strip(), entries["Title"].get().strip())
+            over = n > limit
+            counter.config(text=f"RDS : {n} / {limit} caractères" + ("  (trop long : sera coupé)" if over else ""),
+                           foreground="#c01c28" if over else "#1b6e3c")
+        for v in entries.values():
+            v.trace_add("write", count)
+        count()
         info = ttk.Label(win, text="", foreground="#666", wraplength=640, justify="left")
-        info.grid(row=5, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
+        info.grid(row=8, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 0))
         if i.note:
             info.config(text=i.note)
 
@@ -879,7 +921,7 @@ class App(tk.Tk):
                                  + ". Vérifie avant de corriger.")
 
         def new_values():
-            return {k: v.get().strip() for k, v in entries.items() if v.get().strip() != i.current[k]}
+            return {k: v.get().strip() for k, v in entries.items() if v.get().strip() != i.current.get(k, "")}
 
         def keep():
             i.proposal = new_values()
@@ -916,7 +958,7 @@ class App(tk.Tk):
                                foreground="#1b6e3c")
 
         bar = ttk.Frame(win)
-        bar.grid(row=6, column=0, columnspan=3, sticky="we", padx=10, pady=12)
+        bar.grid(row=9, column=0, columnspan=3, sticky="we", padx=10, pady=12)
         ttk.Button(bar, text="Chercher sur MusicBrainz", command=mb_search).pack(side="left")
         ttk.Button(bar, text="Corriger dans WinMedia", command=write_now).pack(side="right")
         ttk.Button(bar, text="Garder pour plus tard", command=keep).pack(side="right", padx=6)
@@ -1194,14 +1236,14 @@ class App(tk.Tk):
             if is_duplicate_error(e):
                 want = {**current, **new}
                 try:
-                    rows = self.db.same_name(mid, want["Performer"], want["Title"])
+                    rows = self.db.same_name(mid, want["Performer"], want["Title"], new.get("Version"))
                 except Exception:  # noqa: BLE001
                     rows = []
                 return False, f"Fiche {mid} : une autre fiche porte déjà ce nom.", {"fiche": mid, "nom": want, "rows": rows}
             return False, f"Fiche {mid} : {e}", None
-        after = {**{k: before[k] for k in ("Performer", "Title")}, **new}
+        after = {**{k: before[k] for k in FIELDS}, **new}
         store.add_history({"date": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "serveur": self.db.server,
-                           "fiche": mid, "avant": {k: before[k] for k in ("Performer", "Title")}, "apres": after})
+                           "fiche": mid, "avant": {k: before[k] for k in FIELDS}, "apres": after})
         self.written.add(mid)
         for n, i in enumerate(self.issues):  # les remarques de cette fiche ne sont plus à jour
             if i.media_id == mid:
@@ -1226,7 +1268,7 @@ class App(tk.Tk):
             c["rows"].append(n)
         for mid in list(changes):
             c = changes[mid]
-            c["new"] = {k: v for k, v in c["new"].items() if v != c["current"][k]}
+            c["new"] = {k: v for k, v in c["new"].items() if v != c["current"].get(k, "")}
             if not c["new"]:
                 del changes[mid]
         if not changes:
@@ -1307,8 +1349,9 @@ class App(tk.Tk):
         for mid, c in changes.items():
             box.insert("end", f"Fiche {mid}\n")
             for k, v in c["new"].items():
-                box.insert("end", f"   {FIELD_FR[k]} : {c['current'][k]}  →  {v}\n")
-                if any(ord(ch) > 127 and ch not in c["current"][k] for ch in v):
+                old = c["current"].get(k, "")
+                box.insert("end", f"   {FIELD_FR[k]} : {old or '(vide)'}  →  {v or '(vide)'}\n")
+                if any(ord(ch) > 127 and ch not in old for ch in v):
                     accents = True
         box.config(state="disabled")
         box.pack(fill="both", expand=True, padx=12)
@@ -1451,12 +1494,13 @@ class App(tk.Tk):
             return
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
-            w.writerow(["Fiche", "Catégories", "Problème", "Interprète actuel", "Titre actuel",
-                        "Interprète proposé", "Titre proposé", "Remarque"])
+            w.writerow(["Fiche", "Catégories", "Problème", "Interprète actuel", "Titre actuel", "Version actuelle",
+                        "Interprète proposé", "Titre proposé", "Version proposée", "Remarque"])
             for _, i in self.visible_issues():
                 prop = {**i.current, **i.proposal}
                 w.writerow([i.media_id, ", ".join(i.categories), i.problem, i.current["Performer"], i.current["Title"],
-                            prop["Performer"] if i.proposal else "", prop["Title"] if i.proposal else "", i.note])
+                            i.current.get("Version", ""), prop["Performer"] if i.proposal else "",
+                            prop["Title"] if i.proposal else "", prop.get("Version", "") if i.proposal else "", i.note])
         messagebox.showinfo(APP_TITLE, "Export terminé.")
 
     def export_stats(self):

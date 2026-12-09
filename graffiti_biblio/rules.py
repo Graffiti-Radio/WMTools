@@ -290,6 +290,18 @@ def fix_parens(s: str) -> str:
     return re.sub(r"\s{2,}", " ", res).strip()
 
 
+def parse_version(v: str) -> tuple[str, list[str]] | None:
+    """Champ Version qui contient un feat. : 'feat. X (Remix)' -> ('X', ['Remix']) ; sinon None."""
+    s = (v or "").strip()
+    if s.startswith(("(", "[")) and s.endswith((")", "]")) and not unbalanced(s[1:-1]):
+        s = s[1:-1].strip()
+    m = FEAT_WORD.match(s)
+    if not m:
+        return None
+    guest, _, versions = _peel(m.group(2).strip())
+    return guest, versions
+
+
 def rds_len(performer: str, title: str) -> int:
     """Longueur du RadioText "Interprète - Titre" (le champ Version n'y figure pas)."""
     return len(f"{performer} - {title}")
@@ -298,11 +310,14 @@ def rds_len(performer: str, title: str) -> int:
 # ---------------------------------------------------------------- analyse
 
 def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | None = None,
-            disabled: set[str] | None = None, version: str = "", rds_limit: int | None = None) -> list[Issue]:
+            disabled: set[str] | None = None, version: str = "", rds_limit: int | None = None,
+            music: bool = True) -> list[Issue]:
     """Toutes les remarques pour une fiche. `exceptions` : graphies déclarées volontaires ;
     `disabled` : règles décochées dans l'onglet Règles (noms de RULES) ; `version` : champ Version de la fiche
     (jamais modifié s'il est déjà rempli, sauf s'il contient un feat.) ; `rds_limit` : longueur maximale du
-    RadioText "Interprète - Titre" (None : pas de contrôle)."""
+    RadioText "Interprète - Titre" (None : pas de contrôle) ; `music` : fiche d'une catégorie musicale. Hors musique
+    (émissions, habillage...), pas de règle feat. ni version, le champ Version n'est jamais touché et un titre trop
+    long pour le RDS est seulement signalé."""
     exceptions = exceptions or set()
     disabled = disabled or set()
     p0 = performer or ""
@@ -344,12 +359,16 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if unbalanced(p) and p not in exceptions:
         add("Parenthèses non fermées", {"Performer": fix_parens(p)}, "Vérifier la proposition")
     if unbalanced(t) and t not in exceptions:
-        add("Parenthèses non fermées", {"Title": compose(*parse_title(fix_parens(t)))}, "Vérifier la proposition")
+        fixed = fix_parens(t)
+        add("Parenthèses non fermées", {"Title": compose(*parse_title(fixed)) if music else fixed},
+            "Vérifier la proposition")
 
     # Invité·e·s : l'interprète ne contient que l'artiste principal (règle de séparation des artistes
     # de WinMedia), les invité·e·s vont dans le titre : "Titre (feat. X) (Version)".
     base, guests, versions = parse_title(fix_parens(t) if unbalanced(t) else t)
-    mp = FEAT_RE.search(p)
+    mp = FEAT_RE.search(p) if music else None
+    if not music:
+        guests = []
     if mp:
         guest = mp.group(2).strip()
         main = p[: mp.start()].strip(" -,")
@@ -362,16 +381,18 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
             in_order = f"(feat. {join_guests(guests)})" in t and " - " not in t
             add("Ordre feat. / version" if in_order else "Écriture de feat.", {"Title": want})
 
-    # feat. rangé dans le champ Version : il va dans le titre
-    fv = FEAT_WORD.match(v0.strip().strip("()[]")) if v0.strip() else None
+    # feat. rangé dans le champ Version : il va dans le titre, seulement si le titre tient dans le RDS
+    # (sinon c'est la règle RDS qui l'y a mis)
+    fv = parse_version(v0) if music else None
     if fv:
-        add("feat. dans la version", {"Title": compose(base, merge_guests(guests, [fv.group(2).strip()]), versions),
-                                      "Version": ""})
+        want = compose(base, merge_guests(guests, [fv[0]]), versions)
+        if not rds_limit or rds_len(p, want) <= rds_limit:
+            add("feat. dans la version", {"Title": want, "Version": " ".join(fv[1])})
 
     # " - " ou "/" (coupent l'affichage dans l'appli et sur les lecteurs)
     if " - " in t:
         head, _, tail = t.partition(" - ")
-        if VERSION_WORDS.search(tail) and not FEAT_WORD.match(tail):
+        if music and VERSION_WORDS.search(tail) and not FEAT_WORD.match(tail):
             add("Version avec \" - \"", {"Title": compose(*parse_title(t))})
         else:
             add("\" - \" dans le titre", {"Title": f"{head} : {tail}"}, "Vérifier : \" - \" coupe l'affichage")
@@ -412,27 +433,30 @@ def analyze(media_id: int, performer: str, title: str, exceptions: set[str] | No
     if fix_contr(t) != t:
         add("Apostrophe manquante", {"Title": fix_contr(t)})
 
-    # Trop long pour le RDS : on retire d'abord la version (rangée dans le champ Version s'il est vide),
-    # puis le feat. ; au-delà, à raccourcir à la main.
+    # Trop long pour le RDS (musique) : la version part d'abord, puis le feat. ; les deux sont rangés dans le champ
+    # Version s'il est vide ("feat. X (Remix)"), sinon retirés. Hors musique : seulement signalé.
     if rds_limit and rds_len(p, t) > rds_limit:
         main = p
         g = guests
         if mp:
             main = p[: mp.start()].strip(" -,")
             g = merge_guests([mp.group(2).strip()], guests)
-        new_t = compose(base, g, versions)
-        prop, steps = {}, []
-        if versions and rds_len(main, new_t) > rds_limit:
+        new_t = compose(base, g, versions) if music else t
+        prop, steps, moved_v, moved_g = {}, [], [], []
+        free = not v0.strip()
+        if music and versions and rds_len(main, new_t) > rds_limit:
             new_t = compose(base, g, [])
+            moved_v = versions
             ver = " ".join(versions)
-            if not v0.strip():
-                prop["Version"] = ver
-                steps.append(f"version \"{ver}\" rangée dans le champ Version")
-            else:
-                steps.append(f"version \"{ver}\" retirée (champ Version déjà rempli : \"{v0}\")")
-        if g and rds_len(main, new_t) > rds_limit:
+            steps.append(f"version \"{ver}\" " + ("rangée dans le champ Version" if free
+                                                  else f"retirée (champ Version déjà rempli : \"{v0}\")"))
+        if music and g and rds_len(main, new_t) > rds_limit:
             new_t = compose(base, [], [])
-            steps.append(f"feat. {join_guests(g)} retiré")
+            moved_g = g
+            steps.append(f"feat. {join_guests(g)} " + ("rangé dans le champ Version" if free
+                                                     else f"retiré (champ Version déjà rempli : \"{v0}\")"))
+        if free and (moved_v or moved_g):
+            prop["Version"] = compose(f"feat. {join_guests(moved_g)}", [], moved_v) if moved_g else " ".join(moved_v)
         if main != p:
             prop["Performer"] = main
         if new_t != t:
@@ -459,9 +483,9 @@ RULES = [
     ("feat. dans l'interprète", "Orelsan feat. Stromae / La pluie", "Orelsan / La pluie (feat. Stromae)"),
     ("Écriture de feat.", "La pluie ft Stromae", "La pluie (feat. Stromae)"),
     ("Ordre feat. / version", "Titre (X Remix) (feat. Y)", "Titre (feat. Y) (X Remix)"),
-    ("feat. dans la version", "Titre, Version : feat X", "Titre (feat. X), Version vide"),
+    ("feat. dans la version", "Titre, Version : feat X", "Titre (feat. X), Version vide (si ça tient dans le RDS)"),
     ("Parenthèses non fermées", "Titre (X Remix (feat. Y)", "Titre (feat. Y) (X Remix)"),
-    ("Trop long pour le RDS", "Titre (feat. Y) (X Remix)", "Titre (feat. Y), Version : X Remix"),
+    ("Trop long pour le RDS", "Titre (feat. Y) (X Remix)", "Titre, Version : feat. Y (X Remix)"),
     ('Version avec " - "', "Titre - Radio Edit", "Titre (Radio Edit)"),
     ('" - " dans le titre', "Titre - Suite", "Titre : Suite"),
     ('" - " dans l\'interprète', "A - B", "A, B"),
@@ -484,9 +508,11 @@ ALWAYS = [
     "Plusieurs invités : (feat. X & Y), (feat. X, Y & Z)",
     "L'interprète ne contient que l'artiste principal ; les invités vont dans le titre : Titre (feat. X)",
     "Remix et feat. ensemble : Titre (feat. X) (Version)",
-    "Champ Version : jamais modifié s'il est déjà rempli (dates des émissions, \"...\"), sauf s'il contient un feat.",
-    "Trop long pour le RDS : la version part avant le feat. ; elle est rangée dans le champ Version "
-    "(qui n'apparaît pas dans le RadioText) si celui-ci est vide",
+    "Règles feat. et version : seulement pour les fiches des catégories musicales (commentaire MUSIC) ; "
+    "ailleurs (émissions...), le champ Version n'est jamais modifié",
+    "Champ Version déjà rempli : jamais modifié, sauf s'il contient un feat.",
+    "Trop long pour le RDS : la version part avant le feat. ; les deux sont rangés dans le champ Version "
+    "(qui n'apparaît pas dans le RadioText) s'il est vide : feat. X (Remix)",
 ]
 
 

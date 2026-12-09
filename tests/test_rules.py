@@ -75,8 +75,8 @@ def test_regles_desactivees():
     assert d == []
 
 
-def full(p, t, version="", limit=None):
-    return {i.problem: (i.proposal, i.note) for i in analyze(1, p, t, version=version, rds_limit=limit)}
+def full(p, t, version="", limit=None, music=True):
+    return {i.problem: (i.proposal, i.note) for i in analyze(1, p, t, version=version, rds_limit=limit, music=music)}
 
 
 def test_remix_et_feat_ordre():
@@ -107,7 +107,10 @@ def test_rds_version_avant_feat():
     assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter (feat. Peaches)", "Version": "Weird Science Remix"}
     # encore trop long : le feat. part ensuite
     r = full("Bloc Party", "Helicopter (feat. Peaches) (Weird Science Remix)", limit=30)
-    assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter", "Version": "Weird Science Remix"}
+    assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter", "Version": "feat. Peaches (Weird Science Remix)"}
+    # feat. seul : rangé dans le champ Version
+    r = full("CHARLES BRADLEY", "Strictly Reserved for You (feat. Menahan Street Band)", limit=62)
+    assert r["Trop long pour le RDS"][0] == {"Title": "Strictly Reserved for You", "Version": "feat. Menahan Street Band"}
     # champ Version déjà rempli (date d'émission, "...") : jamais touché, la version est retirée du titre
     r = full("Bloc Party", "Helicopter (Weird Science Remix)", version="...", limit=30)
     assert r["Trop long pour le RDS"][0] == {"Title": "Helicopter"}
@@ -117,3 +120,19 @@ def test_rds_version_avant_feat():
     assert r["Trop long pour le RDS"][0] == {} and "à la main" in r["Trop long pour le RDS"][1]
     assert "Trop long pour le RDS" not in full("Bloc Party", "Helicopter (Weird Science Remix)", limit=62)
     assert "Trop long pour le RDS" not in full("Bloc Party", "Helicopter (Weird Science Remix)" * 3)
+
+
+def test_feat_range_par_le_rds_reste_dans_la_version():
+    # pas d'aller-retour : le feat. ne revient dans le titre que si ça tient dans le RDS
+    r = full("CHARLES BRADLEY", "Strictly Reserved for You", version="feat. Menahan Street Band", limit=62)
+    assert "feat. dans la version" not in r and "Trop long pour le RDS" not in r
+    r = full("Bloc Party", "Helicopter", version="feat. Peaches (Weird Science Remix)", limit=62)
+    assert r["feat. dans la version"][0] == {"Title": "Helicopter (feat. Peaches)", "Version": "Weird Science Remix"}
+
+
+def test_hors_musique():
+    r = full("EMISSION", "Le magazine (feat. Invité) (Live)", version="2026-11-30", limit=20, music=False)
+    assert r["Trop long pour le RDS"][0] == {} and "à la main" in r["Trop long pour le RDS"][1]
+    assert "Écriture de feat." not in full("Emission", "Le magazine ft Invité", music=False)
+    assert "feat. dans la version" not in full("Emission", "Le magazine", version="feat X", music=False)
+    assert "feat. dans l'interprète" not in full("Emission feat. X", "Le magazine", music=False)

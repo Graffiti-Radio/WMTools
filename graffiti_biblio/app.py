@@ -16,7 +16,7 @@ from . import musicbrainz, rules, stats, store
 from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.5.1"
+VERSION = "2.6.0"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre", "Version": "Version"}
@@ -564,15 +564,19 @@ class App(tk.Tk):
     def run_rules(self, entries):
         exc = store.exceptions()
         cat_names = {c.id: c.name for c in self.categories}
+        music_ids = {c.id for c in self.categories if c.is_music}
         media: dict[int, tuple[str, str, str]] = {}
         cats_of: dict[int, list[str]] = {}
+        music: set[int] = set()  # fiches classées dans au moins une catégorie musicale
         for e in entries:
             media[e.media_id] = (e.performer, e.title, getattr(e, "version", "") or "")
             cats_of.setdefault(e.media_id, []).append(cat_names.get(e.category_id, ""))
+            if e.category_id in music_ids:
+                music.add(e.media_id)
         issues = []
         limit = self.rds_limit_value()
         for mid, (p, t, v) in media.items():
-            issues += rules.analyze(mid, p, t, exc, version=v, rds_limit=limit)
+            issues += rules.analyze(mid, p, t, exc, version=v, rds_limit=limit, music=mid in music)
         issues += rules.find_duplicates([(mid, p, t) for mid, (p, t, v) in media.items()])
         for i in issues:
             i.categories = sorted(set(cats_of.get(i.media_id, [])))

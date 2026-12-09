@@ -51,11 +51,12 @@ Dans l'onglet Règles, chaque installation choisit ses règles (par exemple gard
 et peut activer un avertissement quand une correction ajoute des accents (utile si le RDS les affiche mal).
 
 Longueur du RDS : la règle "Trop long pour le RDS" signale les fiches dont "Interprète - Titre" dépasse la limite
-choisie dans l'onglet Règles (64 caractères par défaut, norme RDS RadioText). Pour raccourcir, la version
-(remix, radio edit...) est retirée en premier, puis le feat. Si le champ Version de la fiche est vide, la version
-y est rangée : ce champ n'apparaît pas dans le RadioText. Un champ Version déjà rempli n'est jamais modifié,
-sauf s'il contient un feat. (déplacé dans le titre). Quand un titre a un remix et un feat., l'ordre retenu est
-"Titre (feat. X) (Version)".
+choisie dans l'onglet Règles (64 caractères par défaut, norme RDS RadioText). Pour les fiches des catégories
+musicales (commentaire MUSIC dans WinMedia), la version (remix, radio edit...) est retirée du titre en premier,
+puis le feat. ; si le champ Version de la fiche est vide, ils y sont rangés ("feat. X (Remix)") : ce champ
+n'apparaît pas dans le RadioText. Un champ Version déjà rempli n'est jamais modifié, sauf s'il contient un feat.
+qui tient dans le titre. Les autres fiches (émissions, habillage...) ne sont que signalées, et leur champ Version
+n'est jamais touché. Quand un titre a un remix et un feat., l'ordre retenu est "Titre (feat. X) (Version)".
 
 Réglages enregistrés dans `%APPDATA%\WMTools` (serveurs, sélections, graphies volontaires, règles, historique).
 

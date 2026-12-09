@@ -16,7 +16,7 @@ from . import musicbrainz, rules, stats, store
 from .db import DATED_COPY, ChangedMeanwhile, WinMediaDB, is_duplicate_error
 
 APP_TITLE = "WMTools"
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 ON, OFF = "☑", "☐"
 TODO_LABEL = "À appliquer"
 FIELD_FR = {"Performer": "Interprète", "Title": "Titre", "Version": "Version"}
@@ -43,9 +43,10 @@ def fmt_date(d) -> str:
     return d.strftime("%d/%m/%Y") if d else ""
 
 
-def fmt_pair(d: dict) -> str:
+def fmt_pair(d: dict, version: bool = False) -> str:
+    """Interprète / titre ; avec version=True, la version est ajoutée en clair (historique, messages)."""
     v = d.get("Version") or ""
-    return f"{d.get('Performer', '')}  /  {d.get('Title', '')}" + (f"  [{v}]" if v else "")
+    return f"{d.get('Performer', '')}  /  {d.get('Title', '')}" + (f"  ·  Version : {v}" if version and v else "")
 
 
 class App(tk.Tk):
@@ -225,13 +226,14 @@ class App(tk.Tk):
         ttk.Button(bar, text="Tout décocher", command=self.uncheck_all).pack(side="right")
         self.check_all_btn = ttk.Button(bar, text="Cocher toute la liste", command=self.check_all)
         self.check_all_btn.pack(side="right", padx=6)
-        cols = ("chk", "fiche", "cat", "prob", "actuel", "prop", "note")
+        cols = ("chk", "fiche", "cat", "prob", "actuel", "vact", "prop", "vprop", "note")
         self.issue_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
         self.issue_tree.tag_configure("todo", background="#dff3e3")
         self.issue_tree.tag_configure("mb", background="#ddeeff")
         self.issue_heads = {}
-        for c, h, w in (("chk", "✓", 34), ("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 190),
-                        ("actuel", "Actuel (interprète / titre)", 300), ("prop", "Proposition", 300),
+        for c, h, w in (("chk", "✓", 34), ("fiche", "Fiche", 70), ("cat", "Catégories", 140), ("prob", "Problème", 170),
+                        ("actuel", "Actuel (interprète / titre)", 280), ("vact", "Version", 100),
+                        ("prop", "Proposition", 280), ("vprop", "Version proposée", 120),
                         ("note", "Remarque", 170)):
             self.issue_heads[c] = h
             self.issue_tree.heading(c, text=h, command=lambda c=c: self.sort_issues(c))
@@ -243,7 +245,11 @@ class App(tk.Tk):
         side = ttk.Frame(f, padding=(8, 6))
         side.pack(side="right", fill="y")
         sb.pack(side="right", fill="y", pady=6)
-        self.issue_tree.pack(side="left", fill="both", expand=True, pady=6)
+        # barre horizontale : avec les colonnes Version, le tableau peut dépasser sur un petit écran
+        hsb = ttk.Scrollbar(f, orient="horizontal", command=self.issue_tree.xview)
+        self.issue_tree.configure(xscrollcommand=hsb.set)
+        hsb.pack(side="bottom", fill="x")
+        self.issue_tree.pack(side="left", fill="both", expand=True, pady=(6, 0))
         self.issue_tree.bind("<Double-1>", self._double_click)
         self.issue_tree.bind("<Button-1>", self._click_check)
         for text, cmd in (("Corriger la fiche…", self.edit_proposal),
@@ -812,6 +818,8 @@ class App(tk.Tk):
                        "cat": lambda n, i: fold(", ".join(i.categories)), "prob": lambda n, i: fold(i.problem),
                        "actuel": lambda n, i: fold(fmt_pair(i.current)),
                        "prop": lambda n, i: fold(fmt_pair({**i.current, **i.proposal}) if i.proposal else ""),
+                       "vact": lambda n, i: fold(i.current.get("Version", "")),
+                       "vprop": lambda n, i: fold(i.proposal.get("Version", i.current.get("Version", "")) if i.proposal else ""),
                        "note": lambda n, i: fold(i.note)}
             rows.sort(key=lambda x: getters[col](*x), reverse=rev)
         return rows
@@ -848,7 +856,10 @@ class App(tk.Tk):
             tags = ("todo",) if on else ("mb",) if n in self.mb_found else ()
             t.insert("", "end", iid=str(n), tags=tags,
                      values=(ON if on else OFF, i.media_id, ", ".join(i.categories), i.problem,
-                             fmt_pair(i.current), fmt_pair(prop) if i.proposal else "", i.note))
+                             fmt_pair(i.current), i.current.get("Version", ""),
+                             fmt_pair(prop) if i.proposal else "",
+                             (prop.get("Version", "") or ("(vide)" if "Version" in i.proposal else "")) if i.proposal else "",
+                             i.note))
         total = len(self.issues) - len(self.hidden)
         word = "remarque" if len(rows) <= 1 else "remarques"
         self.issue_count.config(text=f"{len(rows)} {word}" if len(rows) == total else f"{len(rows)} {word} sur {total}")
@@ -954,7 +965,7 @@ class App(tk.Tk):
             self.save_todo()
             self.update_problem_menu()
             self.fill_issues()
-            self.status.config(text=f"Fiche {i.media_id} corrigée dans WinMedia : {fmt_pair({**i.current, **new})}",
+            self.status.config(text=f"Fiche {i.media_id} corrigée dans WinMedia : {fmt_pair({**i.current, **new}, True)}",
                                foreground="#1b6e3c")
 
         bar = ttk.Frame(win)
@@ -1306,7 +1317,7 @@ class App(tk.Tk):
         win.transient(parent or self)
         lines = []
         for d in dups:
-            nom = fmt_pair(d["nom"])
+            nom = fmt_pair(d["nom"], True)
             ttk.Label(win, text=f"Doublon : la fiche {d['fiche']} ne peut pas prendre ce nom", font=("Segoe UI", 11, "bold")
                       ).pack(anchor="w", padx=12, pady=(12, 0))
             ttk.Label(win, text=f"Une autre fiche porte déjà \"{nom}\".").pack(anchor="w", padx=12)
@@ -1386,8 +1397,8 @@ class App(tk.Tk):
             tree.delete(*tree.get_children())
             for n, e in reversed(list(enumerate(store.history()))):
                 etat = f"annulée le {e['annule_le']}" if e.get("annule_le") else "appliquée"
-                tree.insert("", "end", iid=str(n), values=(e["date"], e["fiche"], fmt_pair(e["avant"]),
-                                                            fmt_pair(e["apres"]), etat))
+                tree.insert("", "end", iid=str(n), values=(e["date"], e["fiche"], fmt_pair(e["avant"], True),
+                                                            fmt_pair(e["apres"], True), etat))
 
         def undo():
             sel = tree.selection()
@@ -1404,7 +1415,7 @@ class App(tk.Tk):
                                                "écrite pour l'annuler.", parent=win)
                 return
             if not messagebox.askyesno(APP_TITLE, f"Remettre la fiche {e['fiche']} comme avant ?\n\n"
-                                       f"{fmt_pair(e['apres'])}\n→ {fmt_pair(e['avant'])}", parent=win):
+                                       f"{fmt_pair(e['apres'], True)}\n→ {fmt_pair(e['avant'], True)}", parent=win):
                 return
             try:
                 self.db.apply_change(e["fiche"], e["apres"], e["avant"])
